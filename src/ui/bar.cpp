@@ -175,6 +175,24 @@ void draw_bar(app::AppState& s) {
     const ImVec2 clip_extent = box(available, cross);
     draw->PushClipRect(clip_min, ImVec2(clip_min.x + clip_extent.x, clip_min.y + clip_extent.y), true);
     char id[48];
+    // Dragging the item just submitted along the bar, apps and separators
+    // alike. The item swaps once the pointer reaches the middle of a
+    // neighbour: any earlier and two differently sized items trade places
+    // forever.
+    const auto drag = [&](int i, int uid) {
+        if (!ImGui::IsItemActive()) return;
+        any_active = true;
+        if (!ImGui::IsMouseDragging(ImGuiMouseButton_Left, std::max(3.0f, static_cast<float>(m.icon) * 0.2f))) return;
+        const float pointer = vertical ? io.MousePos.y - origin.y : io.MousePos.x - origin.x;
+        int target = i;
+        for (int j = 0; j < count; ++j) {
+            const float middle = starts[static_cast<size_t>(j)] + extents[static_cast<size_t>(j)] * 0.5f;
+            if (j > i && pointer >= middle) target = j;
+            if (j < i && pointer <= middle) { target = j; break; }
+        }
+        if (target != i) { move_from = i; move_to = target; }
+        dragged_uid = uid;
+    };
     for (int i = 0; i < count; ++i) {
         const app::BarItem& item = s.items[static_cast<size_t>(i)];
         const float along = starts[static_cast<size_t>(i)];
@@ -187,12 +205,20 @@ void draw_bar(app::AppState& s) {
         if (item.kind == app::BarItem::Kind::Separator) {
             std::snprintf(id, sizeof(id), "separator-%d", item.uid);
             ImGui::InvisibleButton(id, size);
+            drag(i, item.uid);
+            // A separator is a thin target; lighting up under the pointer
+            // is what says it can be picked up and moved.
+            const bool held = ImGui::IsItemActive();
+            if (held || ImGui::IsItemHovered()) {
+                draw->AddRectFilled(min, max, held ? p.accentFill : p.surfaceHovered, 3.0f);
+                ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+            }
             const float inset = cell_cross * 0.12f;
             const ImVec2 a = at(std::round(along + extent * 0.5f), cross_start + inset);
             const ImVec2 b = at(std::round(along + extent * 0.5f), cross_start + cell_cross - inset);
             // Drawn in a text color, two pixels wide: in the border color it
             // vanished against the bar and adding one looked like nothing happened.
-            draw->AddLine(a, b, ImGui::IsItemHovered() ? p.textMuted : p.textFaint, std::max(2.0f, std::round(2.0f * s.dpi_scale)));
+            draw->AddLine(a, b, held || ImGui::IsItemHovered() ? p.textMuted : p.textFaint, std::max(2.0f, std::round(2.0f * s.dpi_scale)));
             std::snprintf(id, sizeof(id), "separator-menu-%d", item.uid);
             if (ImGui::BeginPopupContextItem(id)) {
                 if (menu_item(ICON_MD_DELETE, "Remove separator")) remove = i;
@@ -205,7 +231,7 @@ void draw_bar(app::AppState& s) {
         const bool pressed = ImGui::InvisibleButton(id, size);
         const bool hovered = ImGui::IsItemHovered();
         const bool active = ImGui::IsItemActive();
-        any_active = any_active || active;
+        drag(i, item.uid);
         const bool dragging = active && dragged_uid == item.uid;
         if (dragging) draw->AddRectFilled(min, max, p.accentFill, static_cast<float>(m.pad) * 1.2f);
         else if (hovered || active) draw->AddRectFilled(min, max, active ? p.surfaceActive : p.surfaceHovered, static_cast<float>(m.pad) * 1.2f);
@@ -223,19 +249,6 @@ void draw_bar(app::AppState& s) {
             ImGui::PopFont();
         }
 
-        if (active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, static_cast<float>(m.icon) * 0.3f)) {
-            // Swap once the pointer reaches the middle of a neighbour: any
-            // earlier and two differently sized items trade places forever.
-            const float pointer = vertical ? io.MousePos.y - origin.y : io.MousePos.x - origin.x;
-            int target = i;
-            for (int j = 0; j < count; ++j) {
-                const float middle = starts[static_cast<size_t>(j)] + extents[static_cast<size_t>(j)] * 0.5f;
-                if (j > i && pointer >= middle) target = j;
-                if (j < i && pointer <= middle) { target = j; break; }
-            }
-            if (target != i) { move_from = i; move_to = target; }
-            dragged_uid = item.uid;
-        }
         if (pressed && dragged_uid != item.uid) app::request_launch(s, i, io.KeyCtrl && io.KeyShift);
         if (hovered && !active && dragged_uid == 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) tooltip = &item;
 

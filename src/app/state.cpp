@@ -209,7 +209,8 @@ BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_step) {
         if (!m.vertical) m.cell_cross += kMaxLabelLines * m.label_step + m.label_tail;
     }
     m.margin = std::max(2, px(4.0f));
-    m.separator = std::max(3, px(9.0f));
+    // Wide enough to grab with a mouse: it is dragged like any other item.
+    m.separator = std::max(8, px(13.0f));
     m.thickness = m.cell_cross + 2 * m.margin;
     return m;
 }

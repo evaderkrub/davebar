@@ -349,6 +349,24 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(line.RectFull.Min.x > ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x);
         IM_CHECK(line.RectFull.Max.x < ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull.Max.x);
         capture(ctx, "21-bar-separator", ui::kBarWindow);
+        // A separator is dragged along the bar exactly like an icon: past
+        // the last app to the end, then back to just after the first.
+        const std::string divider = ref;
+        ctx->ItemDragAndDrop(divider.c_str(), bar_item(s.items[4]).c_str());
+        ctx->Yield(3);
+        IM_CHECK(order(s) == "FNCT|");
+        ctx->ItemDragAndDrop(divider.c_str(), bar_item(s.items[1]).c_str());
+        ctx->Yield(3);
+        IM_CHECK(order(s) == "F|NCT");
+        // Dragging an app across a separator works too, and opens nothing.
+        ctx->ItemDragAndDrop(bar_item(s.items[0]).c_str(), bar_item(s.items[2]).c_str());
+        ctx->Yield(3);
+        IM_CHECK(order(s) == "|NFCT");
+        IM_CHECK(s.launched.empty());
+        app::move_item(s, 0, 2);
+        app::move_item(s, 0, 1);
+        ctx->Yield(3);
+        IM_CHECK(order(s) == "FN|CT");
 
         ctx->SetRef(ui::kSettingsWindow);
         ctx->ItemClick(("**/###edit-" + std::to_string(s.items[3].uid)).c_str());
