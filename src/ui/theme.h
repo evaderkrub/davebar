@@ -7,7 +7,7 @@
 #pragma once
 #include "imgui.h"
 
-namespace tpl::ui {
+namespace dbar::ui {
 
 struct ThemeTokens {
     const char* name;

@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace tpl::ui {
+namespace dbar::ui {
 namespace {
 
 constexpr ImU32 rgb(int r, int g, int b) { return IM_COL32(r, g, b, 255); }

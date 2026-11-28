@@ -1,0 +1,304 @@
+// The settings window: a navigation rail and three pages. It is an ordinary
+// top-level window with the system title bar, separate from the bar.
+#include "app_info.h"
+#include "ui/theme.h"
+#include "ui/widgets.h"
+#include "ui/workspace.h"
+#include "IconsMaterialDesign.h"
+#include "imgui_internal.h"
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+namespace dbar::ui {
+namespace {
+
+bool nav_item(const char* icon, const char* text, bool selected) {
+    const Palette& p = palette();
+    const float height = std::round(ImGui::GetFrameHeight() * 1.15f);
+    const float width = ImGui::GetContentRegionAvail().x;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton((std::string("###nav-") + text).c_str(), ImVec2(width, height));
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float rounding = ImGui::GetStyle().FrameRounding;
+    if (selected) draw->AddRectFilled(at, ImVec2(at.x + width, at.y + height), p.accentFill, rounding);
+    else if (hovered) draw->AddRectFilled(at, ImVec2(at.x + width, at.y + height), p.surfaceHovered, rounding);
+    // The accent tick marks the current page even for someone who cannot
+    // tell the fill colors apart.
+    if (selected) draw->AddRectFilled(ImVec2(at.x, at.y + height * 0.25f), ImVec2(at.x + em(0.2f), at.y + height * 0.75f), p.accent, em(0.1f));
+    const float text_y = at.y + (height - ImGui::GetFontSize()) * 0.5f;
+    draw->AddText(ImVec2(at.x + em(0.8f), text_y), selected ? p.accent : p.textMuted, icon);
+    draw->AddText(ImVec2(at.x + em(2.5f), text_y), selected || hovered ? p.text : p.textMuted, text);
+    return pressed;
+}
+
+void page_header(const app::AppState& s, const char* title, const char* subtitle) {
+    heading(title, 1.7f);
+    // The last thing that happened sits opposite the title, so an action
+    // taken on the bar is confirmed here without a dialog.
+    if (!s.status.empty()) {
+        const float width = ImGui::CalcTextSize(s.status.c_str()).x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - width - ImGui::GetStyle().WindowPadding.x));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + em(0.7f));
+        ImGui::PushStyleColor(ImGuiCol_Text, col(palette().textFaint));
+        ImGui::TextUnformatted(s.status.c_str());
+        ImGui::PopStyleColor();
+    }
+    muted(subtitle);
+    ImGui::Dummy(ImVec2(0, em(0.5f)));
+}
+
+void apps_page(app::AppState& s) {
+    const Palette& p = palette();
+    page_header(s, "Apps", "Everything on the bar, in order. Drop files onto the bar to pin them, and drag icons along it to rearrange.");
+    if (accent_button(labelled(ICON_MD_ADD, "Add apps").c_str())) s.picker.open_requested = true;
+    ImGui::SameLine();
+    if (ImGui::Button(labelled(ICON_MD_FOLDER_OPEN, "Browse").c_str())) s.browse = app::Browse::AddApps;
+    ImGui::SameLine();
+    if (ImGui::Button(labelled(ICON_MD_HORIZONTAL_RULE, "Add separator").c_str())) app::add_separator(s);
+    ImGui::Dummy(ImVec2(0, em(0.3f)));
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(p.surface));
+    ImGui::PushStyleColor(ImGuiCol_Border, col(p.border));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(0.5f), em(0.4f)));
+    ImGui::BeginChild("app-list", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const int count = static_cast<int>(s.items.size());
+    const float button = ImGui::GetFrameHeight();
+    const float spacing = em(0.15f);
+    const float buttons = button * 4.0f + spacing * 3.0f;
+    int move_from = -1, move_to = -1, remove = -1, edit = -1;
+    if (count == 0) {
+        ImGui::Dummy(ImVec2(0, em(2.0f)));
+        const char* empty = "Nothing on the bar yet. Add apps to get started.";
+        ImGui::SetCursorPosX(std::max(0.0f, (ImGui::GetWindowWidth() - ImGui::CalcTextSize(empty).x) * 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_Text, col(p.textFaint));
+        ImGui::TextUnformatted(empty);
+        ImGui::PopStyleColor();
+    }
+    for (int i = 0; i < count; ++i) {
+        const app::BarItem& item = s.items[static_cast<size_t>(i)];
+        const bool separator = item.kind == app::BarItem::Kind::Separator;
+        const float height = std::round(separator ? em(2.0f) : em(3.1f));
+        const float width = ImGui::GetContentRegionAvail().x;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        // Reserve the row first, then place its parts by position; the cursor
+        // goes back to `next` so the hand-placed parts never stretch the list.
+        ImGui::Dummy(ImVec2(width, height));
+        const ImVec2 next = ImGui::GetCursorScreenPos();
+        if (ImGui::IsMouseHoveringRect(at, ImVec2(at.x + width, at.y + height)) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
+            draw->AddRectFilled(at, ImVec2(at.x + width, at.y + height), with_alpha(p.surfaceHovered, 110), ImGui::GetStyle().FrameRounding);
+
+        const float text_x = at.x + em(3.3f);
+        const float text_width = width - em(3.3f) - buttons - em(1.2f);
+        if (separator) {
+            const float y = std::round(at.y + height * 0.5f);
+            const char* label = "Separator";
+            const float label_width = ImGui::CalcTextSize(label).x;
+            draw->AddLine(ImVec2(at.x + em(0.8f), y), ImVec2(text_x - em(0.5f), y), p.border);
+            draw->AddText(ImVec2(text_x, at.y + (height - ImGui::GetFontSize()) * 0.5f), p.textFaint, label);
+            draw->AddLine(ImVec2(text_x + label_width + em(0.6f), y), ImVec2(at.x + width - buttons - em(1.2f), y), p.border);
+        } else {
+            const float icon = std::round(em(1.9f));
+            draw_app_icon(draw, item.icon_source(), ImVec2(at.x + em(0.7f), at.y + (height - icon) * 0.5f), icon);
+            draw->AddText(ImVec2(text_x, at.y + height * 0.5f - ImGui::GetFontSize() * 1.02f), p.text, ellipsized(item.name, text_width).c_str());
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.86f);
+            const std::string detail = item.arguments.empty() ? item.target : item.target + "  " + item.arguments;
+            draw->AddText(ImVec2(text_x, at.y + height * 0.5f + ImGui::GetFontSize() * 0.12f), p.textFaint, ellipsized(detail, text_width).c_str());
+            ImGui::PopFont();
+        }
+
+        const std::string uid = std::to_string(item.uid);
+        ImGui::SetCursorScreenPos(ImVec2(at.x + width - buttons - em(0.4f), std::round(at.y + (height - button) * 0.5f)));
+        if (icon_button(ICON_MD_KEYBOARD_ARROW_UP, ("up-" + uid).c_str(), "Move earlier", i > 0)) { move_from = i; move_to = i - 1; }
+        ImGui::SameLine(0, spacing);
+        if (icon_button(ICON_MD_KEYBOARD_ARROW_DOWN, ("down-" + uid).c_str(), "Move later", i + 1 < count)) { move_from = i; move_to = i + 1; }
+        ImGui::SameLine(0, spacing);
+        if (icon_button(ICON_MD_EDIT, ("edit-" + uid).c_str(), "Edit", !separator)) edit = i;
+        ImGui::SameLine(0, spacing);
+        if (icon_button(ICON_MD_DELETE, ("remove-" + uid).c_str(), "Remove from bar")) remove = i;
+        // Ending on an item rather than a bare cursor move keeps ImGui's
+        // layout bookkeeping honest; the empty item puts the row gap back.
+        ImGui::SetCursorScreenPos(ImVec2(next.x, next.y - ImGui::GetStyle().ItemSpacing.y));
+        ImGui::Dummy(ImVec2(0, 0));
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+
+    if (edit >= 0) app::begin_edit(s, edit);
+    if (remove >= 0) app::remove_item(s, remove);
+    else if (move_from >= 0) app::move_item(s, move_from, move_to);
+}
+
+void theme_list(app::AppState& s) {
+    const Palette& p = palette();
+    for (int i = 0; i < theme_count(); ++i) {
+        const ThemeTokens& t = theme_at(i);
+        const bool selected = s.settings.theme == i;
+        const std::string id = std::string("##theme-") + t.name;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float h = ImGui::GetFrameHeight();
+        const float width = ImGui::GetContentRegionAvail().x;
+        if (ImGui::Selectable(id.c_str(), selected, 0, ImVec2(0, h))) app::set_theme(s, i, theme_count());
+        // A swatch of the theme's own background and accent previews it
+        // without the user having to switch to see it.
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const float r = h * 0.28f;
+        const ImVec2 center(at.x + em(0.4f) + r, at.y + h * 0.5f);
+        draw->AddCircleFilled(center, r, t.background);
+        draw->AddCircle(center, r, p.border);
+        draw->AddCircleFilled(ImVec2(center.x + r * 0.9f, center.y), r * 0.62f, t.accent);
+        draw->AddText(ImVec2(center.x + r * 2.4f, at.y + (h - ImGui::GetFontSize()) * 0.5f), selected ? p.text : p.textMuted, t.name);
+        if (selected) {
+            const ImVec2 check = ImGui::CalcTextSize(ICON_MD_CHECK);
+            draw->AddText(ImVec2(at.x + width - check.x - em(0.4f), at.y + (h - check.y) * 0.5f), p.accent, ICON_MD_CHECK);
+        }
+    }
+}
+
+void appearance_page(app::AppState& s) {
+    page_header(s, "Appearance", "How the bar and this window look. Changes show on the bar as you make them.");
+    section("ICONS");
+    begin_card("icons");
+    if (begin_row("Icon size", "The size of each app's icon. Ctrl + mouse wheel over the bar does the same.", em(15.0f))) {
+        int size = s.settings.icon_size;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::SliderInt("###Icon size", &size, app::kMinIconSize, app::kMaxIconSize, "%d px", ImGuiSliderFlags_AlwaysClamp)) app::set_icon_size(s, size);
+        end_row();
+    }
+    for (const app::IconPreset& preset : app::kIconPresets) {
+        const std::string label = std::string(preset.name) + "  " + std::to_string(preset.size) + "###size-" + std::to_string(preset.size);
+        if (chip(label.c_str(), s.settings.icon_size == preset.size)) app::set_icon_size(s, preset.size);
+        ImGui::SameLine();
+    }
+    ImGui::NewLine();
+    ImGui::Dummy(ImVec2(0, em(0.2f)));
+    if (begin_row("Spacing", "The gap between neighbouring icons.", em(15.0f))) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderInt("###Spacing", &s.settings.spacing, 0, app::kMaxSpacing, "%d px", ImGuiSliderFlags_AlwaysClamp);
+        end_row();
+    }
+    toggle_row("Show names", "Print each app's name under its icon.", &s.settings.show_labels);
+    end_card();
+
+    section("THEME");
+    begin_card("theme");
+    theme_list(s);
+    end_card();
+
+    section("INTERFACE SCALE");
+    begin_card("scale");
+    if (begin_row("Text and controls", "The size of this window, the menus and the names on the bar. Icons keep their own size.", em(15.0f))) {
+        int percent = app::scale_percent(s.settings.ui_scale);
+        const float side = ImGui::GetFrameHeight();
+        if (ImGui::Button(ICON_MD_REMOVE "###Scale down", ImVec2(side, 0))) app::apply(s, app::Command::ZoomOut);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - side - ImGui::GetStyle().ItemSpacing.x);
+        // Edits apply on release: re-scaling mid-drag moves the slider under the cursor.
+        ImGui::SliderInt("###Scale", &percent, static_cast<int>(app::kMinScale * 100), static_cast<int>(app::kMaxScale * 100), "%d%%");
+        if (ImGui::IsItemDeactivatedAfterEdit()) s.settings.ui_scale = app::clamp_scale(static_cast<float>(percent / 5 * 5) / 100.0f);
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_ADD "###Scale up", ImVec2(side, 0))) app::apply(s, app::Command::ZoomIn);
+        end_row();
+    }
+    end_card();
+}
+
+void behavior_page(app::AppState& s) {
+    page_header(s, "Behavior", "Where the bar sits and how it shares the screen with other windows.");
+    section("POSITION");
+    begin_card("position");
+    const float control = em(17.0f);
+    if (begin_row("Screen edge", "Left and right stack the icons vertically.", control)) {
+        int edge = static_cast<int>(s.settings.edge);
+        if (segmented("edge", &edge, app::kEdgeNames, 4)) s.settings.edge = static_cast<app::Edge>(edge);
+        end_row();
+    }
+    if (begin_row("Alignment", "Where the icons gather along the bar.", control)) {
+        int align = static_cast<int>(s.settings.align);
+        if (segmented("align", &align, app::kAlignNames, 3)) s.settings.align = static_cast<app::Align>(align);
+        end_row();
+    }
+    if (s.monitor_count > 1 && begin_row("Display", "Which monitor the bar lives on.", control)) {
+        static const char* const numbers[] = {"1", "2", "3", "4", "5", "6"};
+        int monitor = std::clamp(s.settings.monitor, 0, s.monitor_count - 1);
+        if (segmented("display", &monitor, numbers, std::min(s.monitor_count, 6))) s.settings.monitor = monitor;
+        end_row();
+    }
+    end_card();
+
+    section("WINDOW");
+    begin_card("window");
+    toggle_row("Always on top", "Keep the bar above other windows.", &s.settings.always_on_top);
+    toggle_row("Reserve screen space", "Maximized windows stop at the bar instead of covering it, as they do for the Windows taskbar.", &s.settings.reserve_space);
+    toggle_row("Start with Windows", "Open DaveBar when you sign in.", &s.settings.run_at_startup);
+    end_card();
+}
+
+}
+
+void draw_settings(app::AppState& s) {
+    if (!s.show_settings) return;
+    const Palette& p = palette();
+    // An independent top-level window with the system's own title bar and
+    // taskbar button: not owned by the bar, so it does not ride above every
+    // other window just because the bar does.
+    ImGuiWindowClass window_class;
+    window_class.ParentViewportId = 0;
+    window_class.ViewportFlagsOverrideClear = ImGuiViewportFlags_NoDecoration | ImGuiViewportFlags_NoTaskBarIcon;
+    ImGui::SetNextWindowClass(&window_class);
+    ImGui::SetNextWindowPos(monitor_center(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(em(56.0f), em(38.0f)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(em(42.0f), em(24.0f)), ImVec2(FLT_MAX, FLT_MAX));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar |
+                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    const bool open = ImGui::Begin(kSettingsWindow, &s.show_settings, flags);
+    ImGui::PopStyleVar();
+    if (!open) { ImGui::End(); return; }
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(0.7f), em(1.0f)));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(p.surface));
+    ImGui::BeginChild("rail", ImVec2(em(12.5f), 0), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    ImGui::Dummy(ImVec2(0, em(0.2f)));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + em(0.6f));
+    ImGui::PushFont(fonts().bold, ImGui::GetStyle().FontSizeBase * 1.25f);
+    ImGui::TextColored(col(p.accent), ICON_MD_CALL_TO_ACTION);
+    ImGui::SameLine(0, em(0.4f));
+    ImGui::TextUnformatted(APP_DISPLAY_NAME);
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, em(0.8f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, em(0.2f)));
+    if (nav_item(ICON_MD_APPS, "Apps", s.page == app::Page::Apps)) s.page = app::Page::Apps;
+    if (nav_item(ICON_MD_PALETTE, "Appearance", s.page == app::Page::Appearance)) s.page = app::Page::Appearance;
+    if (nav_item(ICON_MD_TUNE, "Behavior", s.page == app::Page::Behavior)) s.page = app::Page::Behavior;
+    // About and Exit sit at the foot of the rail, apart from the pages.
+    const float foot = ImGui::GetWindowHeight() - std::round(ImGui::GetFrameHeight() * 1.15f) * 2.0f - em(1.4f);
+    if (foot > ImGui::GetCursorPosY()) ImGui::SetCursorPosY(foot);
+    if (nav_item(ICON_MD_INFO, "About", false)) app::apply(s, app::Command::ShowAbout);
+    if (nav_item(ICON_MD_EXIT_TO_APP, "Exit DaveBar", false)) app::apply(s, app::Command::Quit);
+    ImGui::PopStyleVar();
+    ImGui::EndChild();
+
+    ImGui::SameLine(0, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(1.8f), em(1.3f)));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(p.background));
+    ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    switch (s.page) {
+    case app::Page::Apps: apps_page(s); break;
+    case app::Page::Appearance: appearance_page(s); break;
+    case app::Page::Behavior: behavior_page(s); break;
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+}

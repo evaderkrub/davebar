@@ -44,31 +44,44 @@ function(app_warnings target)
   target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}/generated")
 endfunction()
 
+if(NOT WIN32)
+  message(FATAL_ERROR "DaveBar docks to the Windows desktop; only the Windows host is implemented (src/platform/*_windows.cpp, gpu_d3d11.cpp).")
+endif()
+
 # Application state has no window or ImGui dependency, so console tests link it alone.
 add_library(app_core STATIC src/app/state.cpp)
 target_include_directories(app_core PUBLIC src)
 app_warnings(app_core)
 
+# Icons, launching and the installed-app list: Windows shell only, no SDL and
+# no ImGui, so it too has a console test of its own.
+add_library(app_shell STATIC src/platform/shell_windows.cpp)
+target_include_directories(app_shell PUBLIC src)
+target_link_libraries(app_shell PUBLIC shell32 ole32 uuid user32 gdi32 advapi32)
+app_warnings(app_shell)
+
+# The Direct3D 11 renderer backend rather than SDL's 2D renderer: menus,
+# tooltips and the settings window must open outside the bar's own thin
+# window, and Dear ImGui's multi-viewport support needs a backend that can
+# create a swap chain per window.
 set(IMGUI_SOURCES ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
   ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp)
 # Built twice: once plain for the app, once with the test-engine hooks for the
 # UI test binary, so the shipped executable carries no test code.
 function(make_imgui target)
   add_library(${target} STATIC ${IMGUI_SOURCES})
   target_include_directories(${target} PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp)
-  target_link_libraries(${target} PUBLIC SDL3::SDL3-static)
+  target_link_libraries(${target} PUBLIC SDL3::SDL3-static d3d11 d3dcompiler dxgi)
 endfunction()
 make_imgui(app_imgui)
 
-set(DESKTOP_SOURCES src/main.cpp src/platform/desktop.cpp src/ui/workspace.cpp src/ui/theme.cpp)
-if(WIN32)
-  list(APPEND DESKTOP_SOURCES src/platform/host_windows.cpp)
-  set(HOST_LIBRARIES dwmapi)
-else()
-  message(FATAL_ERROR "Only the Windows host is implemented (src/platform/host_windows.cpp).")
-endif()
+set(DESKTOP_SOURCES src/main.cpp
+  src/platform/desktop.cpp src/platform/host_windows.cpp src/platform/gpu_d3d11.cpp
+  src/ui/workspace.cpp src/ui/bar.cpp src/ui/settings.cpp src/ui/dialogs.cpp
+  src/ui/widgets.cpp src/ui/icons.cpp src/ui/theme.cpp)
+set(HOST_LIBRARIES app_shell dwmapi comctl32)
 
 set(STAGE_DIR "${CMAKE_BINARY_DIR}/portable/${PROJECT_NAME}")
 add_executable(${PROJECT_NAME} WIN32 ${DESKTOP_SOURCES} src/platform/app.rc)
@@ -88,6 +101,14 @@ if(BUILD_TESTING)
   app_warnings(model_tests)
   add_test(NAME model COMMAND model_tests)
 
+  # The shell layer against the real Windows shell: icons come back as
+  # pixels, a shortcut resolves, the installed-app list is not empty.
+  add_executable(shell_tests tests/shell_tests.cpp)
+  target_link_libraries(shell_tests PRIVATE app_shell)
+  app_warnings(shell_tests)
+  add_test(NAME shell COMMAND shell_tests)
+  set_tests_properties(shell PROPERTIES TIMEOUT 60)
+
   # The staged app must start and render from its own folder.
   add_test(NAME smoke COMMAND ${PROJECT_NAME} --smoke)
   set_tests_properties(smoke PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -104,7 +125,7 @@ if(BUILD_TESTING)
 
   # The end-to-end binary is the real application with the test engine linked in.
   add_executable(ui_tests ${DESKTOP_SOURCES} tests/ui_tests.cpp)
-  target_compile_definitions(ui_tests PRIVATE TPL_TESTING SDL_MAIN_HANDLED)
+  target_compile_definitions(ui_tests PRIVATE APP_TESTING SDL_MAIN_HANDLED)
   target_include_directories(ui_tests PRIVATE assets/icons)
   target_link_libraries(ui_tests PRIVATE app_core app_test_engine ${HOST_LIBRARIES})
   app_warnings(ui_tests)

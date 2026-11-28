@@ -1,14 +1,15 @@
-// Application state. Plain structs and free functions with no window or
-// ImGui dependency, so every rule here is testable from a console binary.
+// Application state. Plain structs and free functions with no window, ImGui
+// or operating-system dependency, so every rule here is testable from a
+// console binary.
 #pragma once
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace tpl::app {
+namespace dbar::app {
 
-// User zoom range. 70% is the smallest size at which the default font stays
-// legible; 200% is where a 1080p screen stops fitting the default layout.
+// User zoom range for the settings window, menus and labels. 70% is the
+// smallest size at which the default font stays legible.
 constexpr float kMinScale = 0.7f;
 constexpr float kMaxScale = 2.0f;
 constexpr float kScaleStep = 0.1f;
@@ -19,60 +20,211 @@ float clamp_scale(float scale);
 float step_scale(float scale, int direction);
 int scale_percent(float scale);
 
-// Everything that survives a restart. Written beside the executable so the
-// staged folder carries its own settings when it is copied.
+// Icon edge length in pixels at 100% display scaling. 16 is the smallest icon
+// Windows ships; 128 already makes a bar a tenth of a 1080p screen.
+constexpr int kMinIconSize = 16;
+constexpr int kMaxIconSize = 128;
+constexpr int kIconSizeStep = 4;
+constexpr int kDefaultIconSize = 40;
+constexpr int kMaxSpacing = 32;
+
+int clamp_icon_size(int size);
+int step_icon_size(int size, int direction);
+
+struct IconPreset {
+    const char* name;
+    int size;
+};
+constexpr IconPreset kIconPresets[] = {{"Small", 24}, {"Medium", 32}, {"Large", 48}, {"Extra large", 64}, {"Huge", 96}};
+
+enum class Edge { Bottom, Top, Left, Right };
+enum class Align { Start, Center, End };
+constexpr const char* kEdgeNames[] = {"Bottom", "Top", "Left", "Right"};
+constexpr const char* kAlignNames[] = {"Start", "Center", "End"};
+inline bool is_vertical(Edge edge) { return edge == Edge::Left || edge == Edge::Right; }
+
+// Everything that survives a restart, apart from the list of apps. Written
+// beside the executable so the staged folder carries its own settings.
 struct Settings {
     int theme = 0;
     float ui_scale = 1.0f;
-    bool show_home = true;
-    bool show_inspector = true;
-    bool show_log = true;
+    int icon_size = kDefaultIconSize;
+    int spacing = 6;               // gap between neighbouring icons, same units as icon_size
+    bool show_labels = false;
+    Edge edge = Edge::Bottom;
+    Align align = Align::Center;
+    int monitor = 0;               // index into the displays, clamped when one is unplugged
+    bool always_on_top = true;
+    // Registers the bar with Windows the way the taskbar is, so maximized
+    // windows stop at its edge instead of sliding underneath.
+    bool reserve_space = true;
+    bool run_at_startup = false;
     bool operator==(const Settings&) const = default;
 };
 
-std::string serialize_settings(const Settings& settings);
-// key=value lines. Unknown keys are skipped so an older build can read a newer
-// file. A malformed value fails the whole parse and leaves `out` untouched,
-// because a half-applied settings file is harder to diagnose than defaults.
-bool parse_settings(std::string_view text, Settings& out, std::string& error);
+struct BarItem {
+    enum class Kind { App, Separator };
+    Kind kind = Kind::App;
+    std::string name;
+    std::string target;            // file, folder, shortcut or "shell:AppsFolder\<id>"
+    std::string arguments;
+    std::string start_in;
+    std::string icon;              // optional: another file (or "file,index") to take the icon from
+    // Identity for the session only: widget ids must survive a reorder, and
+    // two items may share a name. Never written to disk.
+    int uid = 0;
+    bool operator==(const BarItem&) const = default;
+    // Where the picture comes from: the override if set, else the target.
+    const std::string& icon_source() const { return icon.empty() ? target : icon; }
+};
+
+std::string serialize_config(const Settings& settings, const std::vector<BarItem>& items);
+// key=value lines; "[app]" and "[separator]" start an item whose keys follow.
+// Unknown keys are skipped so an older build can read a newer file. A
+// malformed value fails the whole parse and leaves both outputs untouched,
+// because a half-applied file is harder to diagnose than defaults.
+bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem>& items, std::string& error);
+
+// Pixel geometry of the bar for the current settings. The window is sized
+// from this and the drawing code lays out with it, so the two cannot disagree.
+struct BarMetrics {
+    bool vertical = false;
+    int icon = 0;                  // icon edge in pixels
+    int pad = 0;                   // hover highlight around the icon
+    int cell_w = 0, cell_h = 0;    // one app's clickable cell
+    int gap = 0;                   // between neighbouring cells
+    int margin = 0;                // between the cells and the bar's edges
+    int separator = 0;             // length a separator takes along the bar
+    int thickness = 0;             // the bar's short side
+};
+// `label_height` and `label_width` are in pixels and only used when labels
+// are shown; the caller measures them from its font.
+BarMetrics bar_metrics(const Settings& settings, float dpi_scale, float label_height, float label_width);
+// Extent of one item along the bar.
+int item_extent(const BarMetrics& metrics, const BarItem& item);
+// Extent of all items laid end to end, gaps included.
+int content_extent(const BarMetrics& metrics, const std::vector<BarItem>& items);
+// Offset along the bar at which the first item starts. `lead` and `trail` are
+// the parts of the bar the items must stay out of (edge margin, the buttons at
+// the end). Center means centered on the whole bar, as on screen, pulled in
+// only as far as the reserved parts force. Content too long for the space
+// starts at `lead` and scrolls.
+int content_start(Align align, int length, int lead, int trail, int content);
 
 enum class Command {
     None,
     Quit,
     ShowAbout,
+    ShowSettings,
+    ToggleSettings,
     ZoomIn,
     ZoomOut,
     ZoomReset,
-    ResetLayout,
-    ClearLog,
+    IconsLarger,
+    IconsSmaller,
 };
 
-struct LogEntry {
-    enum class Level { Info, Success, Warning, Error };
-    Level level = Level::Info;
-    std::string text;
+struct LaunchRequest {
+    std::string name;
+    std::string target;
+    std::string arguments;
+    std::string start_in;
+    bool elevated = false;
 };
+
+// What a native file dialog was opened for, so its answer lands in the right place.
+enum class Browse { None, AddApps, EditTarget, EditIcon };
+
+struct InstalledApp {
+    std::string name;
+    std::string target;
+};
+
+// The "Add apps" dialog. The list is filled by the platform layer on request.
+struct Picker {
+    bool open_requested = false;
+    bool refresh_requested = false;
+    bool loading = false;
+    bool loaded = false;
+    std::vector<InstalledApp> apps;
+    std::string filter;
+};
+
+// The "Edit app" dialog works on a copy so Cancel has nothing to undo.
+struct Editor {
+    bool open_requested = false;
+    int uid = 0;                   // item being edited
+    BarItem draft;
+};
+
+enum class Page { Apps, Appearance, Behavior };
 
 struct AppState {
     Settings settings;
+    std::vector<BarItem> items;
+    int next_uid = 1;
+
     float dpi_scale = 1.0f;        // monitor content scale, separate from user zoom
+    int monitor_count = 1;
+    // The bar's short side as the interface last computed it; the platform
+    // layer sizes the window to match.
+    int bar_thickness = 0;
+
+    bool show_settings = false;
+    Page page = Page::Apps;
 
     // One-shot requests the interface consumes on its next frame.
     bool about_requested = false;
-    bool reset_layout_requested = false;
     bool quit_requested = false;
 
+    // Requests for the platform layer, drained every frame.
+    std::vector<LaunchRequest> launches;
+    std::vector<std::string> reveals;
+    Browse browse = Browse::None;
+
+    // What was actually started, newest last. Lets the interface and the
+    // tests see a launch without asking the operating system.
+    std::vector<LaunchRequest> launched;
+
+    Picker picker;
+    Editor editor;
+
     std::string error;             // shown in a modal until dismissed
-    std::string status;            // one line in the status bar
-    std::vector<LogEntry> log;
-    int clicks = 0;                // demo counter on the home page
+    std::string status;            // last thing that happened, for the settings footer
 };
+
+constexpr size_t kLaunchHistoryLimit = 50;
 
 void apply(AppState& state, Command command);
 void set_theme(AppState& state, int theme, int theme_count);
-void add_log(AppState& state, LogEntry::Level level, std::string text);
+void set_icon_size(AppState& state, int size);
 
-// Oldest entries are dropped beyond this so a chatty session cannot grow without bound.
-constexpr size_t kLogLimit = 500;
+// Item list editing. Indexes out of range are ignored rather than asserted:
+// they come from interface events that can race a removal.
+void set_items(AppState& state, std::vector<BarItem> items);  // replaces the list, e.g. after loading
+int add_item(AppState& state, BarItem item, int index = -1); // returns the new uid
+void add_separator(AppState& state, int index = -1);
+void remove_item(AppState& state, int index);
+void move_item(AppState& state, int from, int to);
+int find_item(const AppState& state, int uid);                // -1 if gone
+bool has_target(const AppState& state, std::string_view target);
+int app_count(const AppState& state);
+
+void request_launch(AppState& state, int index, bool elevated);
+void record_launch(AppState& state, const LaunchRequest& request);
+
+void begin_edit(AppState& state, int index);
+// Copies the draft back. False (with a reason) if the draft cannot be saved.
+bool commit_edit(AppState& state, std::string& error);
+
+// Files chosen in a native dialog or dropped on the bar, already described
+// by the platform layer.
+void accept_files(AppState& state, Browse purpose, const std::vector<BarItem>& files);
+
+// Case-insensitive "every word of the query appears in the name".
+bool matches_filter(std::string_view name, std::string_view query);
+
+// A starter set so the first run is not an empty strip.
+std::vector<BarItem> default_items(const std::string& windows_directory);
 
 }

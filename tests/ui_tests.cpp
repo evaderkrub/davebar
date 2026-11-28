@@ -1,60 +1,113 @@
 // End-to-end tests: the real application, driven through its widgets by the
-// Dear ImGui test engine.
+// Dear ImGui test engine. Launches are recorded instead of performed, and the
+// bar neither reserves screen space nor stays on top while these run.
 #include "app/state.h"
+#include "platform/platform.h"
+#include "platform/shell.h"
+#include "ui/icons.h"
 #include "ui/theme.h"
 #include "ui/workspace.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_test_engine/imgui_te_context.h"
 #include "imgui_test_engine/imgui_te_engine.h"
-#include <SDL3/SDL.h>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 
-using namespace tpl;
-
-static std::string screenshot_request;
-static bool screenshot_saved = false;
-void capture_test_frame(SDL_Renderer* renderer) {
-    if (screenshot_request.empty()) return;
-    SDL_Surface* surface = SDL_RenderReadPixels(renderer, nullptr);
-    screenshot_saved = surface && SDL_SaveBMP(surface, screenshot_request.c_str());
-    SDL_DestroySurface(surface);
-    screenshot_request.clear();
-}
-
-// Screenshots are opt-in: set APP_TEST_SCREENSHOTS to a folder to review the UI by eye.
-static void capture(ImGuiTestContext* ctx, const char* name) {
-    const char* folder = std::getenv("APP_TEST_SCREENSHOTS");
-    if (!folder) return;
-    std::filesystem::create_directories(folder);
-    screenshot_request = (std::filesystem::path(folder) / (std::string(name) + ".bmp")).string();
-    screenshot_saved = false;
-    ctx->Yield(3);
-    IM_CHECK(screenshot_saved);
-}
+using namespace dbar;
 
 static app::AppState& state(ImGuiTestContext* ctx) { return *static_cast<app::AppState*>(ctx->Test->UserData); }
 
-static bool visible(const char* name) {
-    const ImGuiWindow* window = ImGui::FindWindowByName(name);
-    return window && window->WasActive && !window->Hidden;
+static ImGuiWindow* shown(const char* name) {
+    ImGuiWindow* window = ImGui::FindWindowByName(name);
+    return window && window->WasActive && !window->Hidden ? window : nullptr;
 }
 
-static bool near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
+static bool close_to(float a, float b) { return std::fabs(a - b) < 1e-3f; }
 
-// Every test starts from the same defaults whatever the previous one left behind.
+// Screenshots are opt-in: set APP_TEST_SCREENSHOTS to a folder to review the
+// interface by eye. Each is one window, drawn by the window itself.
+//
+// The test script runs on its own thread while the window's thread waits for
+// it, and asking a window to draw itself needs that thread; so the script
+// only leaves a request here and the frame loop carries it out.
+static void* capture_window = nullptr;
+static std::filesystem::path capture_file;
+static bool capture_saved = false;
+void capture_test_frame() {
+    if (!capture_window) return;
+    capture_saved = platform::host::save_window(capture_window, capture_file);
+    capture_window = nullptr;
+}
+
+static void capture(ImGuiTestContext* ctx, const char* name, const char* window_name) {
+    const char* folder = std::getenv("APP_TEST_SCREENSHOTS");
+    if (!folder) return;
+    ctx->Yield(4);
+    const ImGuiWindow* window = std::strcmp(window_name, "//$FOCUSED") == 0 ? ImGui::GetCurrentContext()->NavWindow : shown(window_name);
+    IM_CHECK(window != nullptr);
+    std::filesystem::create_directories(folder);
+    capture_file = std::filesystem::path(folder) / (std::string(name) + ".bmp");
+    capture_saved = false;
+    capture_window = window->Viewport->PlatformHandleRaw;
+    ctx->Yield(3);
+    IM_CHECK(capture_saved);
+}
+
+static std::string bar_item(const app::BarItem& item) {
+    char ref[64];
+    std::snprintf(ref, sizeof(ref), "//%s/app-%d", ui::kBarWindow, item.uid);
+    return ref;
+}
+
+static std::string order(const app::AppState& s) {
+    std::string out;
+    for (const app::BarItem& item : s.items) out += item.kind == app::BarItem::Kind::Separator ? "|" : item.name.substr(0, 1);
+    return out;
+}
+
+// Every test starts from the same four apps and default settings, whatever
+// the previous one left behind.
 static void reset(ImGuiTestContext* ctx) {
     app::AppState& s = state(ctx);
     ctx->PopupCloseAll();
     s.settings = app::Settings{};
+    app::set_items(s, app::default_items(platform::shell::windows_directory()));
+    s.show_settings = false;
+    s.page = app::Page::Apps;
+    s.launches.clear();
+    s.launched.clear();
+    s.reveals.clear();
     s.error.clear();
-    s.clicks = 0;
+    s.status.clear();
     s.quit_requested = false;
-    s.reset_layout_requested = true;
+    s.picker = app::Picker{};
+    ctx->Yield(6);
+}
+
+// A settings page can be taller than the window, and widgets scrolled out of
+// view do not exist as far as the test engine is concerned.
+static void scroll_page(ImGuiTestContext* ctx, float fraction) {
+    const std::string prefix = std::string(ui::kSettingsWindow) + "/page_";
+    for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows)
+        if (std::strncmp(window->Name, prefix.c_str(), prefix.size()) == 0) ImGui::SetScrollY(window, window->ScrollMax.y * fraction);
     ctx->Yield(3);
+}
+
+static void open_settings(ImGuiTestContext* ctx, const char* page) {
+    app::AppState& s = state(ctx);
+    if (!s.show_settings) {
+        ctx->ItemClick((std::string("//") + ui::kBarWindow + "/###Settings").c_str());
+        ctx->Yield(3);
+    }
+    IM_CHECK(shown(ui::kSettingsWindow) != nullptr);
+    ctx->SetRef(ui::kSettingsWindow);
+    ctx->ItemClick((std::string("**/###nav-") + page).c_str());
+    ctx->Yield(2);
 }
 
 void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
@@ -64,53 +117,299 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         test->TestFunc = fn;
     };
 
-    add("workspace_opens_with_all_panels", [](ImGuiTestContext* ctx) {
-        reset(ctx);
-        IM_CHECK(visible(ui::kHomeWindow));
-        IM_CHECK(visible(ui::kInspectorWindow));
-        IM_CHECK(visible(ui::kLogWindow));
-        const ui::Fonts& f = ui::fonts();
-        IM_CHECK(f.regular && f.bold && f.italic && f.mono);
-        // The three panels share one dockspace rather than floating.
-        IM_CHECK(ImGui::FindWindowByName(ui::kHomeWindow)->DockNode != nullptr);
-        IM_CHECK(ImGui::FindWindowByName(ui::kLogWindow)->DockNode != nullptr);
-        capture(ctx, "01-workspace");
-    });
-
-    add("button_updates_state_and_log", [](ImGuiTestContext* ctx) {
+    add("bar_opens_docked_with_app_icons", [](ImGuiTestContext* ctx) {
         reset(ctx);
         app::AppState& s = state(ctx);
-        const size_t before = s.log.size();
-        ctx->SetRef(ui::kHomeWindow);
-        ctx->ItemClick("**/###Say hello");
-        ctx->ItemClick("**/###Say hello");
-        IM_CHECK_EQ(s.clicks, 2);
-        IM_CHECK_EQ(s.log.size(), before + 2);
-        IM_CHECK(s.log.back().text == "Hello #2");
-        IM_CHECK(s.status == "Said hello 2 times");
+        ImGuiWindow* bar = shown(ui::kBarWindow);
+        IM_CHECK(bar != nullptr);
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        // The window is the bar: as thick as the settings say, spanning the
+        // screen edge, and sitting at the bottom of it.
+        IM_CHECK(s.bar_thickness > 0);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        IM_CHECK(viewport->Size.x > viewport->Size.y * 8);
+        IM_CHECK_EQ(bar->Viewport, viewport);
+        IM_CHECK_EQ(app::app_count(s), 4);
+        const ui::Fonts& f = ui::fonts();
+        IM_CHECK(f.regular && f.bold && f.italic && f.mono);
+        // Real icons, extracted from the executables, not placeholders.
+        ctx->Yield(10);
+        IM_CHECK(ui::icons::loaded_count() >= 4);
+        // Icons are centered: the first one starts well inside the bar.
+        const ImGuiTestItemInfo first = ctx->ItemInfo(bar_item(s.items[0]).c_str());
+        IM_CHECK(first.ID != 0);
+        IM_CHECK(first.RectFull.Min.x > viewport->Pos.x + viewport->Size.x * 0.25f);
+        capture(ctx, "01-bar", ui::kBarWindow);
+    });
+
+    add("clicking_an_icon_opens_the_app", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(2);
+        IM_CHECK_EQ(s.launched.size(), static_cast<size_t>(1));
+        IM_CHECK(s.launched[0].name == "Notepad");
+        IM_CHECK(s.launched[0].target.find("notepad.exe") != std::string::npos);
+        IM_CHECK(!s.launched[0].elevated);
+        IM_CHECK(s.status == "Opened Notepad");
+        // Ctrl+Shift+click asks for elevation, as on the Windows taskbar.
+        ctx->KeyDown(ImGuiMod_Ctrl | ImGuiMod_Shift);
+        ctx->ItemClick(bar_item(s.items[2]).c_str());
+        ctx->KeyUp(ImGuiMod_Ctrl | ImGuiMod_Shift);
+        ctx->Yield(2);
+        IM_CHECK_EQ(s.launched.size(), static_cast<size_t>(2));
+        IM_CHECK(s.launched[1].name == "Command Prompt" && s.launched[1].elevated);
+    });
+
+    add("icon_size_is_configurable", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const float default_thickness = viewport->Size.y;
+        const float default_icon = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetWidth();
+        open_settings(ctx, "Appearance");
+        capture(ctx, "03-appearance", ui::kSettingsWindow);
+
+        // A preset: the setting, the icon cells and the bar window all grow.
+        ctx->ItemClick("**/###size-96");
+        ctx->Yield(8);
+        IM_CHECK_EQ(s.settings.icon_size, 96);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        IM_CHECK(viewport->Size.y > default_thickness + 50.0f);
+        IM_CHECK(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetWidth() > default_icon * 2.0f);
+        capture(ctx, "04-bar-huge", ui::kBarWindow);
+
+        ctx->ItemClick("**/###size-24");
+        ctx->Yield(8);
+        IM_CHECK_EQ(s.settings.icon_size, 24);
+        IM_CHECK(viewport->Size.y < default_thickness);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        capture(ctx, "05-bar-small", ui::kBarWindow);
+
+        // The slider takes any size in range and clamps the rest.
+        ctx->ItemInputValue("**/###Icon size", 57);
+        ctx->Yield(8);
+        IM_CHECK_EQ(s.settings.icon_size, 57);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        ctx->ItemInputValue("**/###Icon size", 9999);
+        IM_CHECK_EQ(s.settings.icon_size, app::kMaxIconSize);
+
+        // Spacing spreads the icons apart without changing their size.
+        app::set_icon_size(s, 40);
+        ctx->Yield(4);
+        const float gap_before = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Max.x;
+        ctx->ItemInputValue("**/###Spacing", 30);
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.settings.spacing, 30);
+        const float gap_after = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Max.x;
+        IM_CHECK(gap_after > gap_before + 20.0f);
+    });
+
+    add("icon_size_from_the_bar_itself", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        // Ctrl + wheel over the bar steps the size.
+        ctx->MouseMove(bar_item(s.items[0]).c_str());
+        ctx->KeyDown(ImGuiMod_Ctrl);
+        ctx->MouseWheelY(1.0f);
+        ctx->MouseWheelY(1.0f);
+        ctx->KeyUp(ImGuiMod_Ctrl);
+        ctx->Yield(3);
+        IM_CHECK_EQ(s.settings.icon_size, app::kDefaultIconSize + 2 * app::kIconSizeStep);
+        // The interface scale must not have moved: that is Ctrl+wheel elsewhere.
+        IM_CHECK(close_to(s.settings.ui_scale, 1.0f));
+        ctx->KeyDown(ImGuiMod_Ctrl);
+        ctx->MouseWheelY(-1.0f);
+        ctx->KeyUp(ImGuiMod_Ctrl);
+        IM_CHECK_EQ(s.settings.icon_size, app::kDefaultIconSize + app::kIconSizeStep);
+
+        // The bar's own menu (right-click on empty space) has the presets.
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ctx->MouseMoveToPos(ImVec2(viewport->Pos.x + 30.0f, viewport->Pos.y + viewport->Size.y * 0.5f));
+        ctx->MouseClick(ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->MenuClick("###Icon size/###Extra large");
+        ctx->Yield(6);
+        IM_CHECK_EQ(s.settings.icon_size, 64);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+    });
+
+    add("icon_menu_edits_and_removes", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        const int notepad = s.items[1].uid;
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        capture(ctx, "06-icon-menu", "//$FOCUSED");
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Run as administrator");
+        ctx->Yield(2);
+        IM_CHECK(s.launched.size() == 1 && s.launched[0].elevated && s.launched[0].name == "Notepad");
+
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Open file location");
+        ctx->Yield(2);
+        IM_CHECK(s.reveals.empty()); // handed to the platform layer and consumed
+
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Edit");
+        ctx->Yield(3);
+        ImGuiWindow* editor = shown(ui::kEditorPopup);
+        IM_CHECK(editor != nullptr && (editor->Flags & ImGuiWindowFlags_Modal));
+        capture(ctx, "07-editor", ui::kEditorPopup);
+        ctx->SetRef(ui::kEditorPopup);
+        ctx->ItemInputValue("###Name", "Text Editor");
+        ctx->ItemInputValue("###Arguments", "--new");
+        ctx->ItemClick("Save");
+        ctx->Yield(2);
+        IM_CHECK(shown(ui::kEditorPopup) == nullptr);
+        IM_CHECK(s.items[1].uid == notepad && s.items[1].name == "Text Editor" && s.items[1].arguments == "--new");
+
+        // Clearing the target is refused, inline, and the dialog stays open.
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Edit");
+        ctx->Yield(3);
+        ctx->SetRef(ui::kEditorPopup);
+        ctx->ItemInputValue("###Opens", "");
+        ctx->ItemClick("Save");
+        ctx->Yield(2);
+        IM_CHECK(shown(ui::kEditorPopup) != nullptr);
+        IM_CHECK(s.items[1].target.find("notepad.exe") != std::string::npos);
+        ctx->ItemClick("Cancel");
+        ctx->Yield(2);
+        IM_CHECK(shown(ui::kEditorPopup) == nullptr);
+
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Remove from bar");
+        ctx->Yield(2);
+        IM_CHECK_EQ(app::app_count(s), 3);
+        IM_CHECK_EQ(app::find_item(s, notepad), -1);
+        IM_CHECK(s.status == "Removed Text Editor");
+    });
+
+    add("dragging_an_icon_reorders_the_bar", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        IM_CHECK(order(s) == "FNCT");
+        const std::string first = bar_item(s.items[0]), third = bar_item(s.items[2]);
+        ctx->ItemDragAndDrop(first.c_str(), third.c_str());
+        ctx->Yield(3);
+        IM_CHECK(order(s) == "NCFT");
+        // Letting go after a drag must not also open the app.
+        IM_CHECK(s.launched.empty());
+        const std::string last = bar_item(s.items[3]), head = bar_item(s.items[0]);
+        ctx->ItemDragAndDrop(last.c_str(), head.c_str());
+        ctx->Yield(3);
+        IM_CHECK(order(s) == "TNCF");
+        IM_CHECK(s.launched.empty());
+        // And a plain click still works afterwards.
+        ctx->ItemClick(bar_item(s.items[0]).c_str());
+        ctx->Yield(2);
+        IM_CHECK(s.launched.size() == 1 && s.launched[0].name == "Task Manager");
+    });
+
+    add("apps_page_manages_the_list", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        open_settings(ctx, "Apps");
+        capture(ctx, "02-settings-apps", ui::kSettingsWindow);
+        const int explorer = s.items[0].uid;
+        ctx->ItemClick(("**/###down-" + std::to_string(explorer)).c_str());
+        IM_CHECK(order(s) == "NFCT");
+        ctx->ItemClick(("**/###up-" + std::to_string(explorer)).c_str());
+        IM_CHECK(order(s) == "FNCT");
+        ctx->ItemClick("**/###Add separator");
+        IM_CHECK(order(s) == "FNCT|");
+        const int separator = s.items[4].uid;
+        ctx->ItemClick(("**/###up-" + std::to_string(separator)).c_str());
+        ctx->ItemClick(("**/###up-" + std::to_string(separator)).c_str());
+        IM_CHECK(order(s) == "FN|CT");
+        // The separator is a real item on the bar, between the two groups.
+        ctx->Yield(2);
+        char ref[64];
+        std::snprintf(ref, sizeof(ref), "//%s/separator-%d", ui::kBarWindow, separator);
+        const ImGuiTestItemInfo line = ctx->ItemInfo(ref);
+        IM_CHECK(line.ID != 0);
+        IM_CHECK(line.RectFull.Min.x > ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x);
+        IM_CHECK(line.RectFull.Max.x < ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull.Max.x);
+
+        ctx->SetRef(ui::kSettingsWindow);
+        ctx->ItemClick(("**/###edit-" + std::to_string(s.items[3].uid)).c_str());
+        ctx->Yield(3);
+        IM_CHECK(shown(ui::kEditorPopup) != nullptr);
+        ctx->SetRef(ui::kEditorPopup);
+        ctx->ItemInputValue("###Name", "Terminal");
+        ctx->ItemClick("Save");
+        ctx->Yield(2);
+        IM_CHECK(s.items[3].name == "Terminal");
+
+        ctx->SetRef(ui::kSettingsWindow);
+        ctx->ItemClick(("**/###remove-" + std::to_string(separator)).c_str());
+        ctx->ItemClick(("**/###remove-" + std::to_string(explorer)).c_str());
+        IM_CHECK(order(s) == "NTT");
+        IM_CHECK_EQ(app::find_item(s, explorer), -1);
+    });
+
+    add("picker_adds_installed_apps", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        ctx->ItemClick((std::string("//") + ui::kBarWindow + "/###Add apps").c_str());
+        ctx->Yield(4);
+        ImGuiWindow* picker = shown(ui::kPickerPopup);
+        IM_CHECK(picker != nullptr && (picker->Flags & ImGuiWindowFlags_Modal));
+        IM_CHECK(s.picker.loaded && s.picker.apps.size() >= 3);
+        ctx->Yield(10);
+        capture(ctx, "08-picker", ui::kPickerPopup);
+        ctx->SetRef(ui::kPickerPopup);
+        ctx->ItemClick("**/###pick-Paint");
+        ctx->Yield(2);
+        IM_CHECK_EQ(app::app_count(s), 5);
+        IM_CHECK(s.items.back().name == "Paint" && s.items.back().target.find("mspaint.exe") != std::string::npos);
+        // Picking something already on the bar does not add it twice.
+        ctx->ItemClick("**/###pick-Paint");
+        ctx->ItemClick("**/###pick-Notepad");
+        IM_CHECK_EQ(app::app_count(s), 5);
+
+        // Search narrows the list.
+        ctx->ItemInputValue("###Search", "char");
+        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists("**/###pick-Character Map"));
+        IM_CHECK(!ctx->ItemExists("**/###pick-Paint"));
+        ctx->ItemClick("**/###pick-Character Map");
+        IM_CHECK_EQ(app::app_count(s), 6);
+        ctx->ItemClick("Done");
+        ctx->Yield(2);
+        IM_CHECK(shown(ui::kPickerPopup) == nullptr);
+        // The new apps are on the bar with icons of their own.
+        ctx->Yield(6);
+        IM_CHECK(ctx->ItemInfo(bar_item(s.items.back()).c_str()).ID != 0);
+        IM_CHECK(ui::icons::loaded_count() >= 6);
     });
 
     add("about_box_is_modal", [](ImGuiTestContext* ctx) {
         reset(ctx);
-        ctx->SetRef("##MainMenuBar");
-        ctx->MenuClick("Help/###About");
+        app::AppState& s = state(ctx);
+        open_settings(ctx, "About");
         ctx->Yield(2);
         ImGuiWindow* about = ImGui::FindWindowByName(ui::kAboutPopup);
         IM_CHECK(about != nullptr && about->Active);
         IM_CHECK((about->Flags & ImGuiWindowFlags_Modal) != 0);
         IM_CHECK(ImGui::GetTopMostPopupModal() == about);
-        capture(ctx, "02-about");
-        // While it is open the rest of the interface must not take clicks.
-        // Moving over Home and clicking proves it: the modal keeps hover and the click does nothing.
-        const int clicks = state(ctx).clicks;
-        ImGuiWindow* home = ImGui::FindWindowByName(ui::kHomeWindow);
-        ctx->MouseMoveToPos(ImVec2(home->Pos.x + 30, home->Pos.y + home->Size.y - 30));
-        ctx->Yield(2);
-        IM_CHECK(ImGui::GetCurrentContext()->HoveredWindow != home);
+        capture(ctx, "09-about", ui::kAboutPopup);
+        // While it is open the rest of the interface must not take clicks:
+        // neither the bar's icons nor the settings window behind it.
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ctx->MouseMoveToPos(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetCenter());
         ctx->MouseClick(0);
         ctx->Yield(2);
+        IM_CHECK(s.launched.empty());
         IM_CHECK(ImGui::GetTopMostPopupModal() == about);
-        IM_CHECK_EQ(state(ctx).clicks, clicks);
+        IM_UNUSED(viewport);
         ctx->SetRef(ui::kAboutPopup);
         ctx->ItemClick("Close");
         ctx->Yield(2);
@@ -124,50 +423,47 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
     });
 
-    add("interface_scales_from_menu_keys_and_slider_buttons", [](ImGuiTestContext* ctx) {
+    add("interface_scales_and_themes_change", [](ImGuiTestContext* ctx) {
         reset(ctx);
         app::AppState& s = state(ctx);
+        open_settings(ctx, "Appearance");
         const float base_font = ImGui::GetFontSize();
         const float base_padding = ImGui::GetStyle().FramePadding.x;
-        ctx->SetRef("##MainMenuBar");
-        ctx->MenuClick("View/###Interface scale/150%");
-        ctx->Yield(3);
-        IM_CHECK(near(s.settings.ui_scale, 1.5f));
-        // The live style follows the setting: fonts and metrics both grow.
-        IM_CHECK(near(ImGui::GetStyle().FontScaleMain, 1.5f));
-        IM_CHECK(ImGui::GetFontSize() > base_font * 1.4f);
-        IM_CHECK(ImGui::GetStyle().FramePadding.x > base_padding * 1.4f);
-        capture(ctx, "03-scaled");
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Minus);
-        IM_CHECK(near(s.settings.ui_scale, 1.4f));
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Equal);
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Equal);
-        IM_CHECK(near(s.settings.ui_scale, 1.6f));
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_0);
-        IM_CHECK(near(s.settings.ui_scale, 1.0f));
-        ctx->SetRef(ui::kInspectorWindow);
+        const float icon_cell = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetWidth();
+        scroll_page(ctx, 1.0f);
         ctx->ItemClick("**/###Scale up");
-        IM_CHECK(near(s.settings.ui_scale, 1.1f));
-        ctx->ItemClick("**/###Scale down");
-        ctx->ItemClick("**/###Scale down");
-        IM_CHECK(near(s.settings.ui_scale, 0.9f));
+        ctx->ItemClick("**/###Scale up");
         ctx->Yield(3);
-        IM_CHECK(near(ImGui::GetStyle().FontScaleMain, 0.9f));
-    });
+        IM_CHECK(close_to(s.settings.ui_scale, 1.2f));
+        // The live style follows the setting: fonts and metrics both grow.
+        IM_CHECK(close_to(ImGui::GetStyle().FontScaleMain, 1.2f));
+        IM_CHECK(ImGui::GetFontSize() > base_font * 1.15f);
+        IM_CHECK(ImGui::GetStyle().FramePadding.x > base_padding * 1.15f);
+        // Icons have their own size; scaling the interface leaves them alone.
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetWidth(), icon_cell));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Minus);
+        IM_CHECK(close_to(s.settings.ui_scale, 1.1f));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Equal);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Equal);
+        IM_CHECK(close_to(s.settings.ui_scale, 1.3f));
+        capture(ctx, "10-scaled", ui::kSettingsWindow);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_0);
+        IM_CHECK(close_to(s.settings.ui_scale, 1.0f));
+        ctx->ItemClick("**/###Scale down");
+        ctx->Yield(3);
+        IM_CHECK(close_to(ImGui::GetStyle().FontScaleMain, 0.9f));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_0);
+        ctx->Yield(3);
 
-    add("theme_changes_from_menu_and_inspector", [](ImGuiTestContext* ctx) {
-        reset(ctx);
-        app::AppState& s = state(ctx);
         const ImVec4 dark_bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-        ctx->SetRef("##MainMenuBar");
-        ctx->MenuClick("View/###Theme/Light");
+        ctx->ItemClick("**/##theme-Light");
         ctx->Yield(3);
         const int light = ui::theme_index_by_name("Light");
         IM_CHECK_EQ(s.settings.theme, light);
         IM_CHECK_EQ(ui::current_theme(), light);
         IM_CHECK(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x > dark_bg.x + 0.5f);
-        capture(ctx, "04-light");
-        ctx->SetRef(ui::kInspectorWindow);
+        capture(ctx, "11-light", ui::kSettingsWindow);
+        capture(ctx, "12-bar-light", ui::kBarWindow);
         ctx->ItemClick("**/##theme-Nord");
         ctx->Yield(3);
         IM_CHECK_EQ(ui::current_theme(), ui::theme_index_by_name("Nord"));
@@ -177,47 +473,112 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK_EQ(ui::apply_count_for_tests(), applies);
     });
 
-    add("panels_toggle_and_layout_resets", [](ImGuiTestContext* ctx) {
+    add("bar_moves_between_screen_edges", [](ImGuiTestContext* ctx) {
         reset(ctx);
         app::AppState& s = state(ctx);
-        ctx->SetRef("##MainMenuBar");
-        ctx->MenuClick("View/Log");
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const ImVec2 bottom_pos = viewport->Pos;
+        open_settings(ctx, "Behavior");
+        capture(ctx, "13-behavior", ui::kSettingsWindow);
+        ctx->ItemClick("**/###edge-Left");
+        ctx->Yield(8);
+        IM_CHECK(s.settings.edge == app::Edge::Left);
+        // A vertical strip now: thin and tall, with the icons stacked.
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.x), s.bar_thickness);
+        IM_CHECK(viewport->Size.y > viewport->Size.x * 4);
+        const ImRect a = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull;
+        const ImRect b = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull;
+        IM_CHECK(b.Min.y >= a.Max.y && close_to(a.Min.x, b.Min.x));
+        capture(ctx, "14-bar-left", ui::kBarWindow);
+        ctx->ItemClick(bar_item(s.items[0]).c_str());
         ctx->Yield(2);
-        IM_CHECK(!s.settings.show_log);
-        IM_CHECK(!visible(ui::kLogWindow));
-        ctx->SetRef(ui::kInspectorWindow);
-        ctx->ItemClick("**/Home");
-        ctx->Yield(2);
-        IM_CHECK(!visible(ui::kHomeWindow));
-        ctx->ItemClick("**/###Reset layout");
+        IM_CHECK(s.launched.size() == 1 && s.launched[0].name == "File Explorer");
+
+        ctx->SetRef(ui::kSettingsWindow);
+        ctx->ItemClick("**/###edge-Top");
+        ctx->Yield(8);
+        IM_CHECK(s.settings.edge == app::Edge::Top);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        IM_CHECK(viewport->Pos.y < bottom_pos.y);
+
+        // Alignment moves the icons along the bar.
+        const float centered = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x;
+        ctx->ItemClick("**/###align-Start");
         ctx->Yield(3);
-        IM_CHECK(visible(ui::kHomeWindow) && visible(ui::kLogWindow));
+        const float at_start = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x;
+        IM_CHECK(at_start < viewport->Pos.x + 40.0f && at_start < centered);
+        ctx->ItemClick("**/###align-End");
+        ctx->Yield(3);
+        IM_CHECK(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x > centered);
+
+        ctx->ItemClick("**/###edge-Bottom");
+        ctx->Yield(8);
+        IM_CHECK(close_to(viewport->Pos.y, bottom_pos.y));
+
+        // Switches are plain settings; the platform layer acts on them.
+        ctx->ItemClick("**/###Always on top");
+        ctx->ItemClick("**/###Reserve screen space");
+        IM_CHECK(!s.settings.always_on_top && !s.settings.reserve_space);
+        ctx->ItemClick("**/###Always on top");
+        IM_CHECK(s.settings.always_on_top);
+    });
+
+    add("names_can_be_shown_under_icons", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const float plain = viewport->Size.y;
+        open_settings(ctx, "Appearance");
+        ctx->ItemClick("**/###Show names");
+        ctx->Yield(8);
+        IM_CHECK(s.settings.show_labels);
+        IM_CHECK(viewport->Size.y > plain + 8.0f);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        capture(ctx, "15-bar-names", ui::kBarWindow);
     });
 
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {
         reset(ctx);
         app::AppState& s = state(ctx);
-        s.error = "Settings line 3: theme must be a non-negative whole number.";
-        ctx->Yield(2);
+        s.error = "Could not open C:\\Tools\\gone.exe: The system cannot find the file specified.";
+        ctx->Yield(3);
         ImGuiWindow* problem = ImGui::FindWindowByName(ui::kErrorPopup);
         IM_CHECK(problem && problem->Active && (problem->Flags & ImGuiWindowFlags_Modal));
+        capture(ctx, "16-error", ui::kErrorPopup);
         ctx->SetRef(ui::kErrorPopup);
         ctx->ItemClick("OK");
         ctx->Yield(2);
         IM_CHECK(s.error.empty());
         IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
-        IM_CHECK(s.log.back().level == app::LogEntry::Level::Error);
     });
 
-    add("quit_is_requested_from_file_menu", [](ImGuiTestContext* ctx) {
+    add("settings_window_opens_and_closes_and_exit_is_requested", [](ImGuiTestContext* ctx) {
         reset(ctx);
         app::AppState& s = state(ctx);
+        IM_CHECK(shown(ui::kSettingsWindow) == nullptr);
+        const std::string gear = std::string("//") + ui::kBarWindow + "/###Settings";
+        ctx->ItemClick(gear.c_str());
+        ctx->Yield(3);
+        ImGuiWindow* settings = shown(ui::kSettingsWindow);
+        IM_CHECK(settings != nullptr);
+        // It is a window of its own, not something squeezed into the bar.
+        IM_CHECK(settings->Viewport != ImGui::GetMainViewport());
+        IM_CHECK(settings->Size.y > ImGui::GetMainViewport()->Size.y * 3);
+        ctx->ItemClick(gear.c_str());
+        ctx->Yield(3);
+        IM_CHECK(!s.show_settings && shown(ui::kSettingsWindow) == nullptr);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Comma);
+        ctx->Yield(3);
+        IM_CHECK(s.show_settings);
+
         IM_CHECK(!s.quit_requested);
-        ctx->SetRef("##MainMenuBar");
-        ctx->MenuClick("File/###Exit");
+        ctx->SetRef(ui::kSettingsWindow);
+        ctx->ItemClick("**/###nav-Exit DaveBar");
         IM_CHECK(s.quit_requested);
         s.quit_requested = false;
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Q);
         IM_CHECK(s.quit_requested);
+        s.quit_requested = false;
+        s.show_settings = false;
     });
 }

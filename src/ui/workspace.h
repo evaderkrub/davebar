@@ -2,7 +2,7 @@
 #include "app/state.h"
 #include "imgui.h"
 
-namespace tpl::ui {
+namespace dbar::ui {
 
 struct Fonts {
     ImFont* regular = nullptr;
@@ -14,14 +14,20 @@ void set_fonts(Fonts fonts);
 const Fonts& fonts();
 
 // Window titles double as test-engine references, so they live in one place.
-inline constexpr const char* kHomeWindow = "Home";
-inline constexpr const char* kInspectorWindow = "Inspector";
-inline constexpr const char* kLogWindow = "Log";
+inline constexpr const char* kBarWindow = "##Bar";
+inline constexpr const char* kSettingsWindow = "DaveBar Settings";
 inline constexpr const char* kAboutPopup = "About";
 inline constexpr const char* kErrorPopup = "Something went wrong";
+inline constexpr const char* kPickerPopup = "Add apps";
+inline constexpr const char* kEditorPopup = "Edit item";
 
 // Draws one frame of the whole interface. Reads and edits `state` but owns
 // nothing; everything persistent lives in app::AppState.
 void draw_workspace(app::AppState& state);
+
+// The pieces, one per file.
+void draw_bar(app::AppState& state);
+void draw_settings(app::AppState& state);
+void draw_dialogs(app::AppState& state);
 
 }

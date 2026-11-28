@@ -3,7 +3,7 @@
 #include <charconv>
 #include <cmath>
 
-namespace tpl::app {
+namespace dbar::app {
 
 float clamp_scale(float scale) {
     if (!std::isfinite(scale) || scale <= 0.0f) return 1.0f;
@@ -17,18 +17,18 @@ float step_scale(float scale, int direction) {
 
 int scale_percent(float scale) { return static_cast<int>(std::lround(clamp_scale(scale) * 100.0f)); }
 
-std::string serialize_settings(const Settings& s) {
-    std::string out;
-    out += "theme=" + std::to_string(s.theme) + "\n";
-    // Stored as a whole percentage so the file round-trips exactly.
-    out += "ui_scale_percent=" + std::to_string(scale_percent(s.ui_scale)) + "\n";
-    out += std::string("show_home=") + (s.show_home ? "1" : "0") + "\n";
-    out += std::string("show_inspector=") + (s.show_inspector ? "1" : "0") + "\n";
-    out += std::string("show_log=") + (s.show_log ? "1" : "0") + "\n";
-    return out;
+int clamp_icon_size(int size) { return std::clamp(size, kMinIconSize, kMaxIconSize); }
+
+int step_icon_size(int size, int direction) {
+    // Snap to the grid first so stepping from an odd slider value such as 41
+    // lands on 44 or 40 rather than carrying the odd pixel along forever.
+    const int clamped = clamp_icon_size(size);
+    const int snapped = direction > 0 ? clamped / kIconSizeStep * kIconSizeStep : (clamped + kIconSizeStep - 1) / kIconSizeStep * kIconSizeStep;
+    return clamp_icon_size(snapped + (direction > 0 ? kIconSizeStep : direction < 0 ? -kIconSizeStep : 0));
 }
 
 namespace {
+
 std::string_view trim(std::string_view text) {
     while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
     while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r')) text.remove_suffix(1);
@@ -45,10 +45,62 @@ bool parse_bool(std::string_view text, bool& value) {
     if (text == "0" || text == "false") { value = false; return true; }
     return false;
 }
+
+char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool equals_ignore_case(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return lower(x) == lower(y); });
 }
 
-bool parse_settings(std::string_view text, Settings& out, std::string& error) {
-    Settings parsed = out;
+template <size_t N>
+bool parse_name(std::string_view text, const char* const (&names)[N], int& index) {
+    for (size_t i = 0; i < N; ++i)
+        if (equals_ignore_case(text, names[i])) { index = static_cast<int>(i); return true; }
+    return false;
+}
+
+std::string lowered(std::string_view text) {
+    std::string out(text);
+    std::transform(out.begin(), out.end(), out.begin(), lower);
+    return out;
+}
+
+const char* flag(bool value) { return value ? "1" : "0"; }
+
+}
+
+std::string serialize_config(const Settings& s, const std::vector<BarItem>& items) {
+    std::string out;
+    out += "theme=" + std::to_string(s.theme) + "\n";
+    // Stored as a whole percentage so the file round-trips exactly.
+    out += "ui_scale_percent=" + std::to_string(scale_percent(s.ui_scale)) + "\n";
+    out += "icon_size=" + std::to_string(s.icon_size) + "\n";
+    out += "spacing=" + std::to_string(s.spacing) + "\n";
+    out += std::string("show_labels=") + flag(s.show_labels) + "\n";
+    out += "edge=" + lowered(kEdgeNames[static_cast<int>(s.edge)]) + "\n";
+    out += "align=" + lowered(kAlignNames[static_cast<int>(s.align)]) + "\n";
+    out += "monitor=" + std::to_string(s.monitor) + "\n";
+    out += std::string("always_on_top=") + flag(s.always_on_top) + "\n";
+    out += std::string("reserve_space=") + flag(s.reserve_space) + "\n";
+    out += std::string("run_at_startup=") + flag(s.run_at_startup) + "\n";
+    for (const BarItem& item : items) {
+        if (item.kind == BarItem::Kind::Separator) { out += "\n[separator]\n"; continue; }
+        out += "\n[app]\n";
+        out += "name=" + item.name + "\n";
+        out += "target=" + item.target + "\n";
+        // Optional fields are left out when empty to keep a hand-edited file short.
+        if (!item.arguments.empty()) out += "arguments=" + item.arguments + "\n";
+        if (!item.start_in.empty()) out += "start_in=" + item.start_in + "\n";
+        if (!item.icon.empty()) out += "icon=" + item.icon + "\n";
+    }
+    return out;
+}
+
+bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem>& items, std::string& error) {
+    Settings parsed = settings;
+    std::vector<BarItem> list;
+    BarItem* current = nullptr;
+    bool in_unknown_section = false;
     int line_number = 0;
     while (!text.empty()) {
         const size_t end = text.find('\n');
@@ -56,40 +108,121 @@ bool parse_settings(std::string_view text, Settings& out, std::string& error) {
         text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
         ++line_number;
         if (line.empty() || line.front() == '#') continue;
-        const size_t equals = line.find('=');
-        const auto fail = [&](const char* why) {
+        const auto fail = [&](const std::string& why) {
             error = "Settings line " + std::to_string(line_number) + ": " + why;
             return false;
         };
+        if (line.front() == '[') {
+            current = nullptr;
+            in_unknown_section = false;
+            if (line == "[app]") { list.emplace_back(); current = &list.back(); }
+            else if (line == "[separator]") { list.emplace_back(); list.back().kind = BarItem::Kind::Separator; }
+            else in_unknown_section = true; // a section from a newer build
+            continue;
+        }
+        const size_t equals = line.find('=');
         if (equals == std::string_view::npos) return fail("expected key=value.");
         const std::string_view key = trim(line.substr(0, equals));
         const std::string_view value = trim(line.substr(equals + 1));
+        if (in_unknown_section) continue;
+        if (current) {
+            if (key == "name") current->name = value;
+            else if (key == "target") current->target = value;
+            else if (key == "arguments") current->arguments = value;
+            else if (key == "start_in") current->start_in = value;
+            else if (key == "icon") current->icon = value;
+            continue;
+        }
+        if (!list.empty()) continue; // keys after a [separator] belong to nothing
+        int number = 0;
         if (key == "theme") {
             if (!parse_int(value, parsed.theme) || parsed.theme < 0) return fail("theme must be a non-negative whole number.");
         } else if (key == "ui_scale_percent") {
-            int percent = 0;
-            if (!parse_int(value, percent)) return fail("ui_scale_percent must be a whole number.");
-            parsed.ui_scale = clamp_scale(static_cast<float>(percent) / 100.0f);
-        } else if (key == "show_home") {
-            if (!parse_bool(value, parsed.show_home)) return fail("show_home must be 0 or 1.");
-        } else if (key == "show_inspector") {
-            if (!parse_bool(value, parsed.show_inspector)) return fail("show_inspector must be 0 or 1.");
-        } else if (key == "show_log") {
-            if (!parse_bool(value, parsed.show_log)) return fail("show_log must be 0 or 1.");
+            if (!parse_int(value, number)) return fail("ui_scale_percent must be a whole number.");
+            parsed.ui_scale = clamp_scale(static_cast<float>(number) / 100.0f);
+        } else if (key == "icon_size") {
+            // Out-of-range sizes are clamped, not rejected: they are valid numbers.
+            if (!parse_int(value, number)) return fail("icon_size must be a whole number of pixels.");
+            parsed.icon_size = clamp_icon_size(number);
+        } else if (key == "spacing") {
+            if (!parse_int(value, number)) return fail("spacing must be a whole number of pixels.");
+            parsed.spacing = std::clamp(number, 0, kMaxSpacing);
+        } else if (key == "monitor") {
+            if (!parse_int(value, number) || number < 0) return fail("monitor must be a non-negative whole number.");
+            parsed.monitor = number;
+        } else if (key == "edge") {
+            if (!parse_name(value, kEdgeNames, number)) return fail("edge must be bottom, top, left or right.");
+            parsed.edge = static_cast<Edge>(number);
+        } else if (key == "align") {
+            if (!parse_name(value, kAlignNames, number)) return fail("align must be start, center or end.");
+            parsed.align = static_cast<Align>(number);
+        } else if (key == "show_labels") {
+            if (!parse_bool(value, parsed.show_labels)) return fail("show_labels must be 0 or 1.");
+        } else if (key == "always_on_top") {
+            if (!parse_bool(value, parsed.always_on_top)) return fail("always_on_top must be 0 or 1.");
+        } else if (key == "reserve_space") {
+            if (!parse_bool(value, parsed.reserve_space)) return fail("reserve_space must be 0 or 1.");
+        } else if (key == "run_at_startup") {
+            if (!parse_bool(value, parsed.run_at_startup)) return fail("run_at_startup must be 0 or 1.");
         }
     }
-    out = parsed;
+    settings = parsed;
+    items = std::move(list);
     return true;
 }
 
-void add_log(AppState& state, LogEntry::Level level, std::string text) {
-    state.log.push_back({level, std::move(text)});
-    if (state.log.size() > kLogLimit) state.log.erase(state.log.begin(), state.log.begin() + static_cast<std::ptrdiff_t>(state.log.size() - kLogLimit));
+BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_height, float label_width) {
+    const float dpi = std::isfinite(dpi_scale) && dpi_scale > 0.0f ? dpi_scale : 1.0f;
+    const auto px = [&](float value) { return static_cast<int>(std::lround(value * dpi)); };
+    BarMetrics m;
+    m.vertical = is_vertical(s.edge);
+    m.icon = std::max(1, px(static_cast<float>(clamp_icon_size(s.icon_size))));
+    // The highlight grows with the icon but never gets thinner than a few
+    // pixels, or small icons would have nothing to show hover with.
+    m.pad = std::max(px(4.0f), static_cast<int>(std::lround(static_cast<float>(m.icon) * 0.16f)));
+    m.cell_w = m.cell_h = m.icon + 2 * m.pad;
+    if (s.show_labels) {
+        m.cell_h += static_cast<int>(std::lround(std::max(0.0f, label_height)));
+        m.cell_w = std::max(m.cell_w, static_cast<int>(std::lround(std::max(0.0f, label_width))));
+    }
+    m.gap = px(static_cast<float>(std::clamp(s.spacing, 0, kMaxSpacing)));
+    m.margin = std::max(2, px(4.0f));
+    m.separator = std::max(3, px(9.0f));
+    m.thickness = (m.vertical ? m.cell_w : m.cell_h) + 2 * m.margin;
+    return m;
+}
+
+int item_extent(const BarMetrics& m, const BarItem& item) {
+    if (item.kind == BarItem::Kind::Separator) return m.separator;
+    return m.vertical ? m.cell_h : m.cell_w;
+}
+
+int content_extent(const BarMetrics& m, const std::vector<BarItem>& items) {
+    int total = 0;
+    for (const BarItem& item : items) total += item_extent(m, item);
+    if (items.size() > 1) total += m.gap * static_cast<int>(items.size() - 1);
+    return total;
+}
+
+int content_start(Align align, int length, int lead, int trail, int content) {
+    const int last = length - trail - content;
+    if (last <= lead) return lead;
+    switch (align) {
+    case Align::Start: return lead;
+    case Align::Center: return std::clamp((length - content) / 2, lead, last);
+    case Align::End: return last;
+    }
+    return lead;
 }
 
 void set_theme(AppState& state, int theme, int theme_count) {
     if (theme_count <= 0) return;
     state.settings.theme = std::clamp(theme, 0, theme_count - 1);
+}
+
+void set_icon_size(AppState& state, int size) {
+    state.settings.icon_size = clamp_icon_size(size);
+    state.status = "Icon size " + std::to_string(state.settings.icon_size) + " px";
 }
 
 void apply(AppState& state, Command command) {
@@ -98,17 +231,173 @@ void apply(AppState& state, Command command) {
     case Command::None: break;
     case Command::Quit: state.quit_requested = true; break;
     case Command::ShowAbout: state.about_requested = true; break;
+    case Command::ShowSettings: state.show_settings = true; break;
+    case Command::ToggleSettings: state.show_settings = !state.show_settings; break;
     case Command::ZoomIn: s.ui_scale = step_scale(s.ui_scale, +1); break;
     case Command::ZoomOut: s.ui_scale = step_scale(s.ui_scale, -1); break;
     case Command::ZoomReset: s.ui_scale = 1.0f; break;
-    case Command::ResetLayout:
-        state.reset_layout_requested = true;
-        s.show_home = s.show_inspector = s.show_log = true;
-        break;
-    case Command::ClearLog: state.log.clear(); break;
+    case Command::IconsLarger: set_icon_size(state, step_icon_size(s.icon_size, +1)); break;
+    case Command::IconsSmaller: set_icon_size(state, step_icon_size(s.icon_size, -1)); break;
     }
     if (command == Command::ZoomIn || command == Command::ZoomOut || command == Command::ZoomReset)
         state.status = "Interface scale " + std::to_string(scale_percent(s.ui_scale)) + "%";
+}
+
+void set_items(AppState& state, std::vector<BarItem> items) {
+    state.items = std::move(items);
+    for (BarItem& item : state.items) item.uid = state.next_uid++;
+}
+
+int add_item(AppState& state, BarItem item, int index) {
+    item.uid = state.next_uid++;
+    const int uid = item.uid;
+    const int size = static_cast<int>(state.items.size());
+    const int at = index < 0 || index > size ? size : index;
+    if (item.kind == BarItem::Kind::App) state.status = "Added " + item.name;
+    state.items.insert(state.items.begin() + at, std::move(item));
+    return uid;
+}
+
+void add_separator(AppState& state, int index) {
+    BarItem separator;
+    separator.kind = BarItem::Kind::Separator;
+    add_item(state, std::move(separator), index);
+    state.status = "Added a separator";
+}
+
+void remove_item(AppState& state, int index) {
+    if (index < 0 || index >= static_cast<int>(state.items.size())) return;
+    const BarItem& item = state.items[static_cast<size_t>(index)];
+    state.status = item.kind == BarItem::Kind::Separator ? "Removed a separator" : "Removed " + item.name;
+    state.items.erase(state.items.begin() + index);
+}
+
+void move_item(AppState& state, int from, int to) {
+    const int size = static_cast<int>(state.items.size());
+    if (from < 0 || from >= size || to < 0 || to >= size || from == to) return;
+    // rotate keeps every other item in order, which is what dragging one icon
+    // past several neighbours should look like.
+    const auto begin = state.items.begin();
+    if (from < to) std::rotate(begin + from, begin + from + 1, begin + to + 1);
+    else std::rotate(begin + to, begin + from, begin + from + 1);
+}
+
+int find_item(const AppState& state, int uid) {
+    for (size_t i = 0; i < state.items.size(); ++i)
+        if (state.items[i].uid == uid) return static_cast<int>(i);
+    return -1;
+}
+
+bool has_target(const AppState& state, std::string_view target) {
+    return std::any_of(state.items.begin(), state.items.end(), [&](const BarItem& item) {
+        return item.kind == BarItem::Kind::App && equals_ignore_case(item.target, target);
+    });
+}
+
+int app_count(const AppState& state) {
+    return static_cast<int>(std::count_if(state.items.begin(), state.items.end(), [](const BarItem& item) { return item.kind == BarItem::Kind::App; }));
+}
+
+void request_launch(AppState& state, int index, bool elevated) {
+    if (index < 0 || index >= static_cast<int>(state.items.size())) return;
+    const BarItem& item = state.items[static_cast<size_t>(index)];
+    if (item.kind != BarItem::Kind::App) return;
+    state.launches.push_back({item.name, item.target, item.arguments, item.start_in, elevated});
+}
+
+void record_launch(AppState& state, const LaunchRequest& request) {
+    state.launched.push_back(request);
+    if (state.launched.size() > kLaunchHistoryLimit)
+        state.launched.erase(state.launched.begin(), state.launched.begin() + static_cast<std::ptrdiff_t>(state.launched.size() - kLaunchHistoryLimit));
+    state.status = "Opened " + request.name;
+}
+
+void begin_edit(AppState& state, int index) {
+    state.editor = Editor{};
+    if (index >= 0 && index < static_cast<int>(state.items.size())) {
+        state.editor.draft = state.items[static_cast<size_t>(index)];
+        state.editor.uid = state.editor.draft.uid;
+    }
+    state.editor.open_requested = true;
+}
+
+bool commit_edit(AppState& state, std::string& error) {
+    BarItem draft = state.editor.draft;
+    draft.name = trim(draft.name);
+    draft.target = trim(draft.target);
+    draft.icon = trim(draft.icon);
+    draft.start_in = trim(draft.start_in);
+    if (draft.target.empty()) { error = "Choose what this item opens."; return false; }
+    if (draft.name.empty()) { error = "Give the item a name."; return false; }
+    draft.kind = BarItem::Kind::App;
+    const int index = find_item(state, state.editor.uid);
+    if (index < 0) {
+        add_item(state, std::move(draft));
+    } else {
+        draft.uid = state.editor.uid;
+        state.status = "Saved " + draft.name;
+        state.items[static_cast<size_t>(index)] = std::move(draft);
+    }
+    return true;
+}
+
+void accept_files(AppState& state, Browse purpose, const std::vector<BarItem>& files) {
+    if (files.empty()) return;
+    switch (purpose) {
+    case Browse::None: break;
+    case Browse::AddApps: {
+        int added = 0;
+        std::string skipped;
+        for (const BarItem& file : files) {
+            // Pinning the same thing twice is almost always a slip of the hand.
+            if (has_target(state, file.target)) { skipped = file.name; continue; }
+            add_item(state, file);
+            ++added;
+        }
+        if (added > 1) state.status = "Added " + std::to_string(added) + " items";
+        else if (added == 0 && !skipped.empty()) state.status = skipped + " is already on the bar";
+        break;
+    }
+    case Browse::EditTarget: {
+        BarItem& draft = state.editor.draft;
+        const BarItem& file = files.front();
+        draft.target = file.target;
+        // A shortcut brings its own arguments and folder; keep anything the
+        // user already typed over them.
+        if (draft.name.empty()) draft.name = file.name;
+        if (draft.arguments.empty()) draft.arguments = file.arguments;
+        if (draft.start_in.empty()) draft.start_in = file.start_in;
+        if (draft.icon.empty()) draft.icon = file.icon;
+        break;
+    }
+    case Browse::EditIcon:
+        state.editor.draft.icon = files.front().icon_source();
+        break;
+    }
+}
+
+bool matches_filter(std::string_view name, std::string_view query) {
+    const std::string haystack = lowered(name);
+    const std::string needles = lowered(query);
+    size_t at = 0;
+    while (at < needles.size()) {
+        const size_t space = needles.find(' ', at);
+        const size_t end = space == std::string::npos ? needles.size() : space;
+        if (end > at && haystack.find(needles.substr(at, end - at)) == std::string::npos) return false;
+        at = end + 1;
+    }
+    return true;
+}
+
+std::vector<BarItem> default_items(const std::string& windows_directory) {
+    const auto app = [&](const char* name, const char* relative) {
+        BarItem item;
+        item.name = name;
+        item.target = windows_directory + relative;
+        return item;
+    };
+    return {app("File Explorer", "\\explorer.exe"), app("Notepad", "\\System32\\notepad.exe"),
+            app("Command Prompt", "\\System32\\cmd.exe"), app("Task Manager", "\\System32\\Taskmgr.exe")};
 }
 
 }

@@ -1,6 +1,6 @@
-# Regenerates assets/icons/app.ico: a dark rounded tile holding a 2x2 grid of
-# panels, one in the accent color -- a docked workspace in miniature.
-# Kept as a script so a fork can recolor its icon instead of shipping this one.
+# Regenerates assets/icons/app.ico: a dark rounded tile with a bar along its
+# bottom edge holding three app dots, one in the accent color.
+# Kept as a script so the icon can be recolored instead of redrawn.
 Add-Type -AssemblyName System.Drawing
 $out = Join-Path $PSScriptRoot '..\assets\icons\app.ico'
 $sizes = 256, 64, 48, 32, 16
@@ -21,10 +21,11 @@ foreach ($size in $sizes) {
     $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 25, 26, 31))), (Rounded (2 * $u) (2 * $u) (60 * $u) (60 * $u) (13 * $u)))
     $accent = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 200, 48, 48))
     $panel = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 72, 76, 88))
-    $g.FillPath($accent, (Rounded (13 * $u) (13 * $u) (17 * $u) (22 * $u) (3.5 * $u)))
-    $g.FillPath($panel, (Rounded (34 * $u) (13 * $u) (17 * $u) (13 * $u) (3.5 * $u)))
-    $g.FillPath($panel, (Rounded (34 * $u) (30 * $u) (17 * $u) (21 * $u) (3.5 * $u)))
-    $g.FillPath($panel, (Rounded (13 * $u) (39 * $u) (17 * $u) (12 * $u) (3.5 * $u)))
+    $g.FillPath($panel, (Rounded (9 * $u) (36 * $u) (46 * $u) (18 * $u) (6 * $u)))
+    $dot = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 214, 218, 228))
+    $g.FillPath($accent, (Rounded (14 * $u) (40 * $u) (10 * $u) (10 * $u) (3 * $u)))
+    $g.FillPath($dot, (Rounded (27 * $u) (40 * $u) (10 * $u) (10 * $u) (3 * $u)))
+    $g.FillPath($dot, (Rounded (40 * $u) (40 * $u) (10 * $u) (10 * $u) (3 * $u)))
     $g.Dispose()
     $stream = New-Object System.IO.MemoryStream
     $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)

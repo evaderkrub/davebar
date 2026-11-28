@@ -4,5 +4,5 @@
 #include "platform/platform.h"
 
 int main(int argc, char** argv) {
-    return tpl::platform::run(argc, argv);
+    return dbar::platform::run(argc, argv);
 }

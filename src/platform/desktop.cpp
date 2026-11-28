@@ -1,31 +1,36 @@
 #include "platform/platform.h"
 #include "app_info.h"
 #include "app/state.h"
+#include "platform/gpu.h"
+#include "platform/shell.h"
+#include "ui/icons.h"
 #include "ui/theme.h"
 #include "ui/workspace.h"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
-#include "imgui_impl_sdlrenderer3.h"
 #include <SDL3/SDL.h>
 #ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
 #endif
 #include <SDL3/SDL_main.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <system_error>
-#ifdef TPL_TESTING
+#include <thread>
+#ifdef APP_TESTING
 #include "imgui_test_engine/imgui_te_engine.h"
 #include "imgui_test_engine/imgui_te_exporters.h"
-void register_app_tests(ImGuiTestEngine* engine, tpl::app::AppState& state);
-void capture_test_frame(SDL_Renderer* renderer);
+void register_app_tests(ImGuiTestEngine* engine, dbar::app::AppState& state);
+void capture_test_frame();
 #endif
 
-namespace tpl::platform {
+namespace dbar::platform {
 
 std::filesystem::path path_from_utf8(const std::string& text) { return std::filesystem::path(std::u8string(text.begin(), text.end())); }
 
@@ -59,6 +64,8 @@ bool write_file(const std::filesystem::path& path, const std::string& content, s
 }
 
 namespace {
+
+using Clock = std::chrono::steady_clock;
 
 constexpr const char* kSettingsFile = "settings.ini";
 constexpr const char* kLayoutFile = "layout.ini";
@@ -100,25 +107,84 @@ bool load_fonts(const std::filesystem::path& base) {
     return true;
 }
 
+app::BarItem describe(const std::string& path) {
+    shell::Shortcut shortcut;
+    shell::describe(path, shortcut);
+    app::BarItem item;
+    item.name = shortcut.name;
+    item.target = shortcut.target;
+    item.arguments = shortcut.arguments;
+    item.start_in = shortcut.start_in;
+    item.icon = shortcut.icon;
+    return item;
+}
+
+// Answers from the native file dialog and the app-list scan arrive on other
+// threads; they wait here until the frame loop collects them.
+struct Inbox {
+    std::mutex mutex;
+    std::vector<std::string> files;
+    app::Browse purpose = app::Browse::None;
+    bool files_ready = false;
+    std::vector<app::InstalledApp> apps;
+    bool apps_ready = false;
+    std::atomic<bool> dialog_open{false};
+};
+
+// Dear ImGui creates the secondary windows (settings, menus, tooltips); this
+// hook gives each one the app icon, a caption matching the theme and rounded
+// corners before it is first shown.
+void (*create_platform_window)(ImGuiViewport*) = nullptr;
+void style_viewport(ImGuiViewport* viewport) {
+    const bool main = viewport == ImGui::GetMainViewport();
+    const bool decorated = !(viewport->Flags & ImGuiViewportFlags_NoDecoration);
+    const host::Corners corners = main ? host::Corners::Square : decorated ? host::Corners::Round : host::Corners::RoundSmall;
+    host::style_window(viewport->PlatformHandleRaw, ui::theme_at(ui::current_theme()).dark, corners);
+}
+void create_and_style_window(ImGuiViewport* viewport) {
+    create_platform_window(viewport);
+    style_viewport(viewport);
+}
+
 struct Desktop {
     app::AppState state;
     SDL_Window* window = nullptr;
-    SDL_Renderer* renderer = nullptr;
+    // Tests and the smoke run must not rearrange the developer's desktop or
+    // touch their settings: no reserved strip, no always-on-top, no files, no
+    // real launches, no registry.
+    bool sandbox = false;
     bool testing = false;
     int smoke_frames = 0;
     int frames = 0;
+    int idle_frames = 0;
     int result = 0;
-    int title_bar_theme = -1;
-    std::chrono::steady_clock::time_point start;
+    int styled_theme = -1;
+    Clock::time_point start;
     std::filesystem::path base;
     std::string layout_path;
-    app::Settings saved;
-#ifdef TPL_TESTING
+
+    app::Settings saved_settings;
+    std::vector<app::BarItem> saved_items;
+    Clock::time_point last_write{};
+    bool startup_applied = false;
+
+    host::Dock docked;
+    bool dock_valid = false;
+    Clock::time_point dock_wanted_since{};
+    host::Dock dock_wanted;
+
+    Inbox inbox;
+    std::thread scan;
+#ifdef APP_TESTING
     ImGuiTestEngine* engine = nullptr;
 #endif
 
     bool init(int argc, char** argv);
     bool frame();
+    void handle(const SDL_Event& event);
+    void collect();
+    void serve();
+    void update_dock();
     void persist(bool force);
     int shutdown();
     void fail(const char* title, const std::string& message);
@@ -126,7 +192,22 @@ struct Desktop {
 
 void Desktop::fail(const char* title, const std::string& message) {
     std::fprintf(stderr, "%s: %s\n", title, message.c_str());
-    if (!testing && !smoke_frames) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, message.c_str(), window);
+    if (!sandbox) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, message.c_str(), window);
+}
+
+void SDLCALL files_chosen(void* userdata, const char* const* files, int) {
+    Inbox& inbox = *static_cast<Inbox*>(userdata);
+    {
+        const std::lock_guard lock(inbox.mutex);
+        inbox.files.clear();
+        for (; files && *files; ++files) inbox.files.emplace_back(*files);
+        inbox.files_ready = true;
+    }
+    inbox.dialog_open = false;
+    // The frame loop may be asleep waiting for input; an empty event wakes it.
+    SDL_Event wake{};
+    wake.type = SDL_EVENT_USER;
+    SDL_PushEvent(&wake);
 }
 
 bool Desktop::init(int argc, char** argv) {
@@ -135,57 +216,78 @@ bool Desktop::init(int argc, char** argv) {
         // A few frames then exit: proves the staged folder starts on a clean machine.
         if (arg == "--smoke") smoke_frames = 10;
     }
-#ifdef TPL_TESTING
+#ifdef APP_TESTING
     testing = true;
 #endif
+    sandbox = testing || smoke_frames > 0;
+    if (!sandbox && !host::claim_single_instance()) {
+        std::fprintf(stderr, "%s is already running.\n", APP_DISPLAY_NAME);
+        return false;
+    }
     if (!SDL_Init(SDL_INIT_VIDEO)) { fail(APP_DISPLAY_NAME, SDL_GetError()); return false; }
     base = executable_directory();
 
-    // Tests always start from defaults so a developer's own settings cannot
-    // make them pass or fail.
-    if (!testing) {
+    bool first_run = true;
+    if (!sandbox) {
         std::string text, error;
-        if (read_file(base / kSettingsFile, text, error) && !app::parse_settings(text, state.settings, error))
-            state.error = error + " Defaults are in use; the file is rewritten on exit.";
+        std::vector<app::BarItem> items;
+        if (read_file(base / kSettingsFile, text, error)) {
+            first_run = false;
+            if (app::parse_config(text, state.settings, items, error)) app::set_items(state, std::move(items));
+            else state.error = error + " Defaults are in use; the file is rewritten when you change something.";
+        }
+        // The registry is the truth for this one: the user may have removed
+        // the entry in Task Manager since the file was written.
+        state.settings.run_at_startup = shell::run_at_startup_enabled();
+    }
+    if (first_run) {
+        app::set_items(state, app::default_items(shell::windows_directory()));
+        // Someone seeing the bar for the first time needs to know it can be changed.
+        state.show_settings = !sandbox;
+        state.status.clear();
     }
     state.settings.theme = std::clamp(state.settings.theme, 0, ui::theme_count() - 1);
-    saved = state.settings;
+    saved_settings = state.settings;
+    saved_items = state.items;
+    startup_applied = state.settings.run_at_startup;
 
     state.dpi_scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (state.dpi_scale <= 0) state.dpi_scale = 1;
-    const auto px = [&](int value) { return static_cast<int>(static_cast<float>(value) * state.dpi_scale); };
-    window = SDL_CreateWindow(APP_DISPLAY_NAME, px(1280), px(800), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    const app::BarMetrics metrics = app::bar_metrics(state.settings, state.dpi_scale, 0.0f, 0.0f);
+    state.bar_thickness = metrics.thickness;
+    // Utility: the bar must not put a button of its own on the Windows taskbar.
+    window = SDL_CreateWindow(APP_DISPLAY_NAME, 800, metrics.thickness, SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!window) { fail(APP_DISPLAY_NAME, SDL_GetError()); SDL_Quit(); return false; }
-    host::decorate_window(window);
-    SDL_SetWindowMinimumSize(window, 720, 480);
-    SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-    renderer = SDL_CreateRenderer(window, nullptr);
-    if (!renderer) { fail(APP_DISPLAY_NAME, SDL_GetError()); SDL_DestroyWindow(window); SDL_Quit(); return false; }
-    // Tests run unthrottled; vsync would make the suite take as long as a person.
-    SDL_SetRenderVSync(renderer, testing ? 0 : 1);
+    std::string error;
+    if (!gpu::init(window, error)) { fail(APP_DISPLAY_NAME, error); SDL_DestroyWindow(window); SDL_Quit(); return false; }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_ViewportsEnable | ImGuiConfigFlags_NavEnableKeyboard;
+    // Nothing but the bar fits in the bar's window, so every other window is
+    // its own; merging one in when it happens to overlap would only flicker.
+    io.ConfigViewportsNoAutoMerge = true;
     // ImGui would otherwise write imgui.ini into the working directory.
     io.IniFilename = nullptr;
     layout_path = path_to_utf8(base / kLayoutFile);
-    if (!testing) ImGui::LoadIniSettingsFromDisk(layout_path.c_str());
+    if (!sandbox) ImGui::LoadIniSettingsFromDisk(layout_path.c_str());
     if (!load_fonts(base)) {
         fail(APP_DISPLAY_NAME, "Fonts are missing from " + path_to_utf8(base / "assets" / "fonts") + ". Keep the assets folder beside the executable.");
-        ImGui::DestroyContext(); SDL_DestroyRenderer(renderer); SDL_DestroyWindow(window); SDL_Quit();
+        ImGui::DestroyContext(); gpu::shutdown(); SDL_DestroyWindow(window); SDL_Quit();
         return false;
     }
     ui::apply_appearance_now(state.settings.theme, state.settings.ui_scale, state.dpi_scale);
-    ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
-    ImGui_ImplSDLRenderer3_Init(renderer);
-    app::add_log(state, app::LogEntry::Level::Info, std::string(APP_DISPLAY_NAME) + " " + APP_VERSION + " started");
-    app::add_log(state, app::LogEntry::Level::Info, "Running from " + path_to_utf8(base));
-    state.status = "Ready";
+    ImGui_ImplSDL3_InitForD3D(window);
+    gpu::imgui_init();
+    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    create_platform_window = platform_io.Platform_CreateWindow;
+    platform_io.Platform_CreateWindow = create_and_style_window;
+
+    update_dock();
     SDL_ShowWindow(window);
 
-#ifdef TPL_TESTING
+#ifdef APP_TESTING
     engine = ImGuiTestEngine_CreateContext();
     auto& test_io = ImGuiTestEngine_GetIO(engine);
     test_io.ConfigRunSpeed = ImGuiTestRunSpeed_Fast;
@@ -203,62 +305,206 @@ bool Desktop::init(int argc, char** argv) {
     register_app_tests(engine, state);
     ImGuiTestEngine_QueueTests(engine, ImGuiTestGroup_Tests);
 #endif
-    start = std::chrono::steady_clock::now();
+    start = Clock::now();
     return true;
 }
 
+void Desktop::update_dock() {
+    host::Dock wanted;
+    wanted.edge = state.settings.edge;
+    wanted.monitor = state.settings.monitor;
+    wanted.thickness = state.bar_thickness;
+    wanted.reserve = state.settings.reserve_space && !sandbox;
+    wanted.topmost = state.settings.always_on_top && !sandbox;
+    const bool moved = host::take_layout_changed();
+    if (dock_valid && wanted == docked && !moved) return;
+    // Every change to a reserved strip makes Windows re-lay-out all maximized
+    // windows. While the size slider is being dragged the thickness changes
+    // every frame, so wait for it to settle before telling the system.
+    const auto now = Clock::now();
+    if (!(wanted == dock_wanted)) { dock_wanted = wanted; dock_wanted_since = now; }
+    host::Dock except_thickness = wanted;
+    except_thickness.thickness = docked.thickness;
+    const bool only_thickness = dock_valid && except_thickness == docked && !moved;
+    if (only_thickness && wanted.reserve && now - dock_wanted_since < std::chrono::milliseconds(180)) return;
+
+    const int monitor = host::dock(window, wanted);
+    docked = wanted;
+    dock_valid = true;
+    int count = 0;
+    SDL_free(SDL_GetDisplays(&count));
+    state.monitor_count = std::max(1, count);
+    state.settings.monitor = std::clamp(monitor, 0, state.monitor_count - 1);
+    docked.monitor = state.settings.monitor;
+    const float scale = SDL_GetWindowDisplayScale(window);
+    if (scale > 0) state.dpi_scale = scale;
+}
+
+void Desktop::handle(const SDL_Event& event) {
+    ImGui_ImplSDL3_ProcessEvent(&event);
+    switch (event.type) {
+    case SDL_EVENT_QUIT: state.quit_requested = true; break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (event.window.windowID == SDL_GetWindowID(window)) state.quit_requested = true;
+        break;
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        if (event.window.windowID == SDL_GetWindowID(window)) state.dpi_scale = SDL_GetWindowDisplayScale(window);
+        break;
+    case SDL_EVENT_DISPLAY_ADDED:
+    case SDL_EVENT_DISPLAY_REMOVED:
+    case SDL_EVENT_DISPLAY_MOVED:
+    case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+    case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED:
+        dock_valid = false;
+        break;
+    case SDL_EVENT_DROP_FILE:
+        // Dropping onto the bar or the settings window pins the file.
+        if (event.drop.data && !sandbox) app::accept_files(state, app::Browse::AddApps, {describe(event.drop.data)});
+        break;
+    default: break;
+    }
+}
+
+void Desktop::collect() {
+    std::vector<std::string> files;
+    app::Browse purpose = app::Browse::None;
+    {
+        const std::lock_guard lock(inbox.mutex);
+        if (inbox.files_ready) {
+            files = std::move(inbox.files);
+            purpose = inbox.purpose;
+            inbox.files.clear();
+            inbox.files_ready = false;
+        }
+        if (inbox.apps_ready) {
+            state.picker.apps = std::move(inbox.apps);
+            state.picker.loading = false;
+            state.picker.loaded = true;
+            inbox.apps.clear();
+            inbox.apps_ready = false;
+        }
+    }
+    if (files.empty()) return;
+    std::vector<app::BarItem> described;
+    for (const std::string& file : files) described.push_back(describe(file));
+    app::accept_files(state, purpose, described);
+}
+
+void Desktop::serve() {
+    for (const app::LaunchRequest& request : state.launches) {
+        std::string error;
+        // Under test the request is the result: nothing is actually started.
+        if (sandbox || shell::launch({request.target, request.arguments, request.start_in, request.elevated}, error)) app::record_launch(state, request);
+        else if (!error.empty()) state.error = error;
+    }
+    state.launches.clear();
+    for (const std::string& target : state.reveals) {
+        std::string error;
+        if (!sandbox && !shell::reveal(target, error)) state.error = error;
+    }
+    state.reveals.clear();
+
+    if (state.browse != app::Browse::None) {
+        const app::Browse purpose = state.browse;
+        state.browse = app::Browse::None;
+        if (!sandbox && !inbox.dialog_open.exchange(true)) {
+            static const SDL_DialogFileFilter apps[] = {{"Apps and shortcuts", "exe;lnk;bat;cmd;com;url;msc"}, {"All files", "*"}};
+            static const SDL_DialogFileFilter icons[] = {{"Icons", "ico;exe;dll;lnk"}, {"All files", "*"}};
+            { const std::lock_guard lock(inbox.mutex); inbox.purpose = purpose; }
+            const bool icon = purpose == app::Browse::EditIcon;
+            SDL_ShowOpenFileDialog(files_chosen, &inbox, window, icon ? icons : apps, 2, nullptr, purpose == app::Browse::AddApps);
+        }
+    }
+
+    if (state.picker.refresh_requested) {
+        state.picker.refresh_requested = false;
+        if (sandbox) {
+            // A fixed list keeps the tests independent of what is installed.
+            const std::string system = shell::windows_directory() + "\\System32\\";
+            state.picker.apps = {{"Character Map", system + "charmap.exe"}, {"Notepad", system + "notepad.exe"}, {"Paint", system + "mspaint.exe"},
+                                 {"Registry Editor", shell::windows_directory() + "\\regedit.exe"}};
+            state.picker.loaded = true;
+        } else if (!state.picker.loading) {
+            state.picker.loading = true;
+            if (scan.joinable()) scan.join();
+            scan = std::thread([this] {
+                std::vector<app::InstalledApp> found;
+                for (shell::InstalledApp& entry : shell::installed_apps()) found.push_back({std::move(entry.name), std::move(entry.target)});
+                {
+                    const std::lock_guard lock(inbox.mutex);
+                    inbox.apps = std::move(found);
+                    inbox.apps_ready = true;
+                }
+                SDL_Event wake{};
+                wake.type = SDL_EVENT_USER;
+                SDL_PushEvent(&wake);
+            });
+        }
+    }
+
+    if (!sandbox && state.settings.run_at_startup != startup_applied) {
+        std::string error;
+        if (!shell::set_run_at_startup(state.settings.run_at_startup, error)) {
+            state.error = error;
+            state.settings.run_at_startup = startup_applied;
+        }
+        startup_applied = state.settings.run_at_startup;
+    }
+}
+
 void Desktop::persist(bool force) {
-    if (testing || smoke_frames) return;
+    if (sandbox) return;
     ImGuiIO& io = ImGui::GetIO();
     if (io.WantSaveIniSettings || force) {
         ImGui::SaveIniSettingsToDisk(layout_path.c_str());
         io.WantSaveIniSettings = false;
     }
-    // Written as soon as it changes so a crash does not lose the user's choice.
-    if (state.settings != saved || force) {
-        std::string error;
-        if (!write_file(base / kSettingsFile, app::serialize_settings(state.settings), error))
-            app::add_log(state, app::LogEntry::Level::Warning, error);
-        saved = state.settings;
-    }
+    if (state.settings == saved_settings && state.items == saved_items && !force) return;
+    // Written soon after a change so a crash does not lose it, but not on
+    // every frame of a slider drag.
+    const auto now = Clock::now();
+    if (!force && now - last_write < std::chrono::milliseconds(400)) return;
+    last_write = now;
+    std::string error;
+    if (!write_file(base / kSettingsFile, app::serialize_config(state.settings, state.items), error) && state.error.empty() && !force) state.error = error;
+    saved_settings = state.settings;
+    saved_items = state.items;
 }
 
 bool Desktop::frame() {
+    // An idle bar should cost nothing. After a stretch with no input and
+    // nothing pending, block until something happens instead of redrawing an
+    // unchanged strip sixty times a second.
+    const bool unsaved = !(state.settings == saved_settings && state.items == saved_items);
+    const bool settled = idle_frames > 90 && !sandbox && !ui::icons::pending() && !state.picker.loading && !unsaved && dock_valid && dock_wanted == docked;
     SDL_Event event;
-    while (SDL_PollEvent(&event)) {
-        ImGui_ImplSDL3_ProcessEvent(&event);
-        if (event.type == SDL_EVENT_QUIT) state.quit_requested = true;
-        if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) state.quit_requested = true;
-        if (event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) state.dpi_scale = SDL_GetWindowDisplayScale(window);
-    }
+    if (settled && SDL_WaitEventTimeout(&event, 500)) { handle(event); idle_frames = 0; }
+    while (SDL_PollEvent(&event)) { handle(event); idle_frames = 0; }
+    ++idle_frames;
+    collect();
+
     // Theme and scale changes requested during the last frame land here,
     // between frames, where replacing the style is safe.
     ui::pump_appearance(state.settings.theme, state.settings.ui_scale, state.dpi_scale);
-    if (title_bar_theme != ui::current_theme()) {
-        title_bar_theme = ui::current_theme();
-        host::set_dark_title_bar(window, ui::theme_at(title_bar_theme).dark);
+    if (styled_theme != ui::current_theme()) {
+        styled_theme = ui::current_theme();
+        for (ImGuiViewport* viewport : ImGui::GetPlatformIO().Viewports) style_viewport(viewport);
     }
-    ImGui_ImplSDLRenderer3_NewFrame();
+    gpu::imgui_new_frame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     ui::draw_workspace(state);
     ImGui::Render();
-    const ImGuiIO& io = ImGui::GetIO();
-    SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
     const ImVec4 clear = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-    SDL_SetRenderDrawColorFloat(renderer, clear.x, clear.y, clear.z, 1.0f);
-    SDL_RenderClear(renderer);
-    ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
-#ifdef TPL_TESTING
-    capture_test_frame(renderer);
-#endif
-    SDL_RenderPresent(renderer);
+    // Tests run unthrottled; vsync would make the suite take as long as a person.
+    gpu::render(ImGui::GetDrawData(), clear.x, clear.y, clear.z, !testing);
     ++frames;
     if (smoke_frames && frames >= smoke_frames) {
         std::printf("%s smoke run: %d frames rendered\n", APP_NAME, frames);
         return false;
     }
-#ifdef TPL_TESTING
+#ifdef APP_TESTING
+    capture_test_frame();
     ImGuiTestEngine_PostSwap(engine);
     if (frames > 5 && ImGuiTestEngine_IsTestQueueEmpty(engine)) {
         int total = 0, succeeded = 0;
@@ -268,30 +514,33 @@ bool Desktop::frame() {
         return false;
     }
 #endif
-    if (testing && std::chrono::steady_clock::now() - start > std::chrono::seconds(150)) {
+    if (testing && Clock::now() - start > std::chrono::seconds(150)) {
         std::printf("%s UI tests: timed out\n", APP_NAME);
         result = 2;
         return false;
     }
+    serve();
+    update_dock();
     persist(false);
-    // A minimized window still pumps events but has nothing worth drawing at 60 Hz.
-    if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) SDL_Delay(30);
     // Under test, Exit is checked through state; the binary ends when the queue drains.
     return testing || !state.quit_requested;
 }
 
 int Desktop::shutdown() {
-#ifdef TPL_TESTING
+#ifdef APP_TESTING
     ImGuiTestEngine_Stop(engine);
 #endif
+    if (scan.joinable()) scan.join();
     persist(true);
-    ImGui_ImplSDLRenderer3_Shutdown();
+    host::undock(window);
+    ui::icons::clear();
+    gpu::imgui_shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
-#ifdef TPL_TESTING
+#ifdef APP_TESTING
     ImGuiTestEngine_DestroyContext(engine);
 #endif
-    SDL_DestroyRenderer(renderer);
+    gpu::shutdown();
     SDL_DestroyWindow(window);
     SDL_Quit();
     return result;
