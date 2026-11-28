@@ -34,6 +34,11 @@ ImU32 separator_color(const app::Settings& settings);
 // How many running marks the bar drew on its last frame. For tests.
 int running_marks_drawn();
 
+// Menu entries for moving an app: every folder but the one it is in, a new
+// folder, and the bar itself if it is in a folder. Submit inside a menu or
+// popup. The move happens after the frame's drawing (app::apply_moves).
+void move_targets(app::AppState& state, int uid);
+
 // The pieces, one per file.
 void draw_bar(app::AppState& state);
 void draw_settings(app::AppState& state);

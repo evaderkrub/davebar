@@ -89,6 +89,8 @@ static void reset(ImGuiTestContext* ctx) {
     s.quit_requested = false;
     s.picker = app::Picker{};
     s.running.clear();
+    s.open_folder = 0;
+    s.moves.clear();
     ctx->Yield(6);
 }
 
@@ -820,6 +822,209 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         ctx->ItemClick("**/###Show running apps");
         ctx->Yield(3);
         IM_CHECK_EQ(ui::running_marks_drawn(), 1);
+    });
+
+    add("folders_open_their_apps_in_a_second_bar", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        const ImGuiViewport* bar = ImGui::GetMainViewport();
+        const int notepad = s.items[1].uid, prompt = s.items[2].uid;
+        const auto child_ref = [](int uid) { return "app-" + std::to_string(uid); };
+        const auto folder_window = [] { return ImGui::GetCurrentContext()->NavWindow; };
+
+        // An app's menu can start a folder: the folder takes the app's place
+        // on the bar and holds it.
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->MenuClick("###Move to/###New folder");
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.items.size(), static_cast<size_t>(4));
+        IM_CHECK(s.items[1].kind == app::BarItem::Kind::Folder && s.items[1].children.size() == 1 && s.items[1].children[0].uid == notepad);
+        const int folder = s.items[1].uid;
+        // And another app's menu now offers that folder by name.
+        ctx->ItemClick(bar_item(s.items[2]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->MenuClick(("###Move to/###to-folder-" + std::to_string(folder)).c_str());
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.items.size(), static_cast<size_t>(3));
+        IM_CHECK(s.items[1].children.size() == 2 && s.items[1].children[1].uid == prompt);
+        IM_CHECK(app::find_item(s, prompt) == -1);
+
+        // Rename it from its own menu.
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Rename");
+        ctx->Yield(3);
+        IM_CHECK(shown(ui::kEditorPopup) != nullptr);
+        ctx->SetRef(ui::kEditorPopup);
+        // A folder has a name and an icon; it opens nothing by itself.
+        IM_CHECK(ctx->ItemExists("###Name") && ctx->ItemExists("###Icon") && !ctx->ItemExists("###Opens") && !ctx->ItemExists("###Arguments"));
+        capture(ctx, "27-folder-editor", ui::kEditorPopup);
+        ctx->ItemInputValue("###Name", "Tools");
+        ctx->ItemClick("Save");
+        ctx->Yield(3);
+        IM_CHECK(s.items[1].name == "Tools" && s.items[1].kind == app::BarItem::Kind::Folder && s.items[1].children.size() == 2);
+        capture(ctx, "28-bar-with-folder", ui::kBarWindow);
+
+        // Clicking the folder opens a second bar beside the first: its own
+        // window, as thick as the bar, above it, holding the folder's apps.
+        IM_CHECK_EQ(s.open_folder, 0);
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.open_folder, folder);
+        ImGuiWindow* second = folder_window();
+        IM_CHECK(second != nullptr && (second->Flags & ImGuiWindowFlags_Popup) && second->Viewport != bar);
+        IM_CHECK_EQ(static_cast<int>(second->Size.y), s.bar_thickness);
+        IM_CHECK(second->Pos.y + second->Size.y <= bar->Pos.y);
+        const ImRect folder_cell = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull;
+        IM_CHECK(second->Pos.x < folder_cell.GetCenter().x && second->Pos.x + second->Size.x > folder_cell.GetCenter().x);
+        ctx->SetRef(second->ID);
+        const ImGuiTestItemInfo first = ctx->ItemInfo(child_ref(notepad).c_str());
+        const ImGuiTestItemInfo second_app = ctx->ItemInfo(child_ref(prompt).c_str());
+        IM_CHECK(first.ID != 0 && second_app.ID != 0);
+        // Same icons, same size, same spacing as on the main bar.
+        IM_CHECK(close_to(first.RectFull.GetWidth(), ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetWidth()));
+        IM_CHECK(close_to(second_app.RectFull.Min.x, first.RectFull.Max.x));
+        ctx->Yield(8);
+        capture(ctx, "29-folder-bar", "//$FOCUSED");
+
+        // Clicking an app in it opens that app and puts the folder away.
+        ctx->ItemClick(child_ref(notepad).c_str());
+        ctx->Yield(4);
+        IM_CHECK(s.launched.size() == 1 && s.launched[0].name == "Notepad");
+        IM_CHECK_EQ(s.open_folder, 0);
+
+        // Pressing the folder again while it is open closes it, rather than
+        // closing on the press and reopening on the release.
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.open_folder, folder);
+        ctx->MouseMoveToPos(folder_cell.GetCenter());
+        ctx->MouseClick(ImGuiMouseButton_Left);
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.open_folder, 0);
+        // So does a click anywhere else.
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.open_folder, folder);
+        ctx->MouseMoveToPos(ImVec2(bar->Pos.x + 40.0f, bar->Pos.y + bar->Size.y * 0.5f));
+        ctx->MouseClick(ImGuiMouseButton_Left);
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.open_folder, 0);
+        IM_CHECK_EQ(s.launched.size(), static_cast<size_t>(1));
+
+        // Running apps are marked inside the folder, and on the folder
+        // itself; clicking one switches to it.
+        s.running = {prompt};
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 1); // the folder, closed
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 2); // the folder and the app in it
+        capture(ctx, "30-folder-bar-running", "//$FOCUSED");
+        ctx->SetRef(folder_window()->ID);
+        ctx->ItemClick(child_ref(prompt).c_str());
+        ctx->Yield(4);
+        IM_CHECK(s.switched.size() == 1 && s.switched[0].name == "Command Prompt" && s.launched.size() == 1);
+        s.running.clear();
+
+        // The + at the end of the folder's bar adds apps to that folder.
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        ctx->SetRef(folder_window()->ID);
+        ctx->ItemClick("###Add to folder");
+        ctx->Yield(6);
+        IM_CHECK(shown(ui::kPickerPopup) != nullptr && s.picker.folder_uid == folder);
+        ctx->SetRef(ui::kPickerPopup);
+        ctx->ItemClick("**/###pick-Paint");
+        ctx->Yield(2);
+        IM_CHECK(s.items[1].children.size() == 3 && s.items[1].children[2].name == "Paint" && s.items.size() == 3);
+        ctx->ItemClick("Done");
+        ctx->Yield(3);
+        // While the + on the main bar still adds to the main bar.
+        ctx->ItemClick((std::string("//") + ui::kBarWindow + "/###Add apps").c_str());
+        ctx->Yield(6);
+        IM_CHECK_EQ(s.picker.folder_uid, 0);
+        ctx->SetRef(ui::kPickerPopup);
+        ctx->ItemClick("**/###pick-Character Map");
+        ctx->ItemClick("Done");
+        ctx->Yield(3);
+        IM_CHECK(s.items.size() == 4 && s.items[3].name == "Character Map" && s.items[1].children.size() == 3);
+        app::remove_uid(s, s.items[3].uid);
+
+        // An app's menu inside the folder can send it back to the bar; it
+        // lands just after the folder.
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        ctx->SetRef(folder_window()->ID);
+        ctx->ItemClick(child_ref(prompt).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->MenuClick("###Move to/###The bar");
+        ctx->Yield(4);
+        IM_CHECK(s.items.size() == 4 && s.items[2].uid == prompt && s.items[1].children.size() == 2);
+        // Rearranging leaves the folder open to carry on with; opening
+        // something from an app's menu puts it away, as a click does.
+        IM_CHECK_EQ(s.open_folder, folder);
+        ctx->SetRef(folder_window()->ID);
+        ctx->ItemClick(child_ref(notepad).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###New window");
+        ctx->Yield(4);
+        IM_CHECK(s.launched.size() == 2 && s.launched[1].name == "Notepad");
+        IM_CHECK_EQ(s.open_folder, 0);
+
+        // On a vertical bar the folder's bar is vertical too, beside it.
+        s.settings.edge = app::Edge::Left;
+        ctx->Yield(10);
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        ImGuiWindow* side = folder_window();
+        IM_CHECK(side != nullptr && s.open_folder == folder);
+        IM_CHECK_EQ(static_cast<int>(side->Size.x), s.bar_thickness);
+        IM_CHECK(side->Pos.x >= bar->Pos.x + bar->Size.x);
+        IM_CHECK(side->Size.y > side->Size.x);
+        ctx->Yield(6);
+        capture(ctx, "31-folder-bar-left", "//$FOCUSED");
+        ctx->SetRef(side->ID);
+        const ImRect upper = ctx->ItemInfo(child_ref(notepad).c_str()).RectFull;
+        const ImRect lower = ctx->ItemInfo(child_ref(s.items[1].children[1].uid).c_str()).RectFull;
+        IM_CHECK(lower.Min.y >= upper.Max.y && close_to(lower.Min.x, upper.Min.x));
+        s.open_folder = 0;
+        s.settings.edge = app::Edge::Bottom;
+        ctx->Yield(10);
+
+        // The Apps page lists a folder's apps under it and manages them.
+        open_settings(ctx, "Apps");
+        capture(ctx, "32-settings-folder", ui::kSettingsWindow);
+        const int paint = s.items[1].children[1].uid;
+        ctx->ItemClick(("**/###up-" + std::to_string(paint)).c_str());
+        IM_CHECK(s.items[1].children[0].uid == paint && s.items[1].children[1].uid == notepad);
+        ctx->ItemClick(("**/###move-" + std::to_string(paint)).c_str());
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###The bar");
+        ctx->Yield(4);
+        IM_CHECK(s.items[1].children.size() == 1 && s.items[2].uid == paint);
+        ctx->SetRef(ui::kSettingsWindow);
+        ctx->ItemClick(("**/###remove-" + std::to_string(paint)).c_str());
+        IM_CHECK_EQ(app::find_item(s, paint), -1);
+        // A new folder goes straight to its name.
+        ctx->ItemClick("**/###Add folder");
+        ctx->Yield(3);
+        IM_CHECK(shown(ui::kEditorPopup) != nullptr);
+        ctx->SetRef(ui::kEditorPopup);
+        ctx->ItemInputValue("###Name", "Games");
+        ctx->ItemClick("Save");
+        ctx->Yield(3);
+        IM_CHECK(s.items.back().kind == app::BarItem::Kind::Folder && s.items.back().name == "Games" && s.items.back().children.empty());
+        const int games = s.items.back().uid;
+        // Removing a folder gives its apps back to the bar, in its place.
+        ctx->SetRef(ui::kSettingsWindow);
+        ctx->ItemClick(("**/###remove-" + std::to_string(folder)).c_str());
+        ctx->Yield(3);
+        IM_CHECK(app::find_any(s, folder) == nullptr);
+        IM_CHECK(app::find_item(s, notepad) == 1 && s.items[1].name == "Notepad");
+        ctx->ItemClick(("**/###remove-" + std::to_string(games)).c_str());
+        IM_CHECK(app::find_any(s, games) == nullptr);
     });
 
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {

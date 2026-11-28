@@ -426,6 +426,136 @@ static void running_apps_are_matched() {
     CHECK(!parse_config("show_running=sometimes\n", loaded, items, error));
 }
 
+static void folders() {
+    AppState state;
+    const int a = add_item(state, app_item("A", "a.exe"));
+    const int b = add_item(state, app_item("B", "b.exe"));
+    const int c = add_item(state, app_item("C", "c.exe"));
+    const int tools = add_folder(state, "Tools", 1);
+    CHECK(order(state) == "AToolsBC" && state.status == "Added folder Tools");
+    CHECK(find_any(state, tools)->kind == BarItem::Kind::Folder && find_any(state, tools)->children.empty());
+    CHECK(add_folder(state, "") != 0 && state.items.back().name == "New folder");
+    remove_item(state, 4);
+    CHECK(app_count(state) == 4); // three apps and a folder
+
+    // Into the folder, by identity.
+    CHECK(move_to_folder(state, b, tools) && state.status == "Moved B to Tools");
+    CHECK(move_to_folder(state, c, tools));
+    CHECK(order(state) == "ATools");
+    const BarItem& folder = *find_any(state, tools);
+    CHECK(folder.children.size() == 2 && folder.children[0].name == "B" && folder.children[1].name == "C");
+    CHECK(parent_folder(state, b) == tools && parent_folder(state, a) == 0 && parent_folder(state, tools) == 0);
+    CHECK(find_item(state, b) == -1 && find_any(state, b) != nullptr && find_any(state, b)->uid == b);
+    CHECK(find_any(state, 0) == nullptr && find_any(state, 9999) == nullptr);
+    // Things that must not move: into itself, where it already is, into
+    // something that is not a folder, a folder into a folder.
+    CHECK(!move_to_folder(state, b, tools));
+    CHECK(!move_to_folder(state, a, a));
+    CHECK(!move_to_folder(state, a, 9999));
+    CHECK(!move_to_folder(state, a, b));
+    const int other = add_folder(state, "Other");
+    CHECK(!move_to_folder(state, other, tools));
+    CHECK(!move_to_folder(state, a, 0)); // already on the bar
+    // Between folders, and back out next to the folder it came from.
+    CHECK(move_to_folder(state, b, other));
+    CHECK(find_any(state, tools)->children.size() == 1 && find_any(state, other)->children.size() == 1);
+    CHECK(move_to_folder(state, c, 0) && state.status == "Moved C to the bar");
+    CHECK(order(state) == "AToolsCOther" && find_item(state, c) == 2);
+    CHECK(move_to_folder(state, c, tools) && move_to_folder(state, b, tools));
+    move_child(state, tools, 0, 1);
+    CHECK(find_any(state, tools)->children[0].name == "B");
+    move_child(state, tools, 0, 5);
+    move_child(state, 9999, 0, 1);
+    CHECK(find_any(state, tools)->children[0].name == "B");
+
+    // Duplicates are found inside folders too.
+    CHECK(has_target(state, "B.EXE"));
+    state.picker.folder_uid = tools;
+    accept_files(state, Browse::AddApps, {app_item("B again", "b.exe"), app_item("D", "d.exe")});
+    CHECK(find_any(state, tools)->children.size() == 3 && find_any(state, tools)->children[2].name == "D");
+    CHECK(state.status == "Added D to Tools");
+    // A file dropped on the bar lands on the bar, whatever the picker had open.
+    accept_files(state, Browse::Drop, {app_item("E", "e.exe")});
+    CHECK(state.items.back().name == "E" && find_any(state, tools)->children.size() == 3);
+    remove_item(state, static_cast<int>(state.items.size()) - 1);
+    // A folder that has gone: picks fall back to the bar instead of vanishing.
+    CHECK(add_app(state, app_item("F", "f.exe"), 9999) != 0 && state.items.back().name == "F");
+    remove_item(state, static_cast<int>(state.items.size()) - 1);
+
+    // Opening: a folder shows or hides its bar; an app inside one starts or
+    // is switched to, exactly like an app on the bar.
+    open_uid(state, tools);
+    CHECK(state.open_folder == tools && state.launches.empty());
+    open_item(state, find_item(state, tools));
+    CHECK(state.open_folder == 0);
+    open_uid(state, b);
+    CHECK(state.launches.size() == 1 && state.launches[0].target == "b.exe" && !state.launches[0].switch_to);
+    state.running = {b};
+    open_uid(state, b);
+    CHECK(state.launches.size() == 2 && state.launches[1].switch_to);
+    launch_uid(state, c, true);
+    CHECK(state.launches.size() == 3 && state.launches[2].elevated && state.launches[2].target == "c.exe");
+    launch_uid(state, tools, false); // a folder is not started
+    open_uid(state, 9999);
+    CHECK(state.launches.size() == 3);
+    CHECK(folder_running(state, *find_any(state, tools)) && !folder_running(state, *find_any(state, other)));
+    CHECK(!item_running(state, tools)); // the folder itself is not an app
+
+    // Editing an app inside a folder, and the folder itself.
+    begin_edit_uid(state, c);
+    CHECK(state.editor.uid == c && state.editor.draft.name == "C");
+    state.editor.draft.name = "See";
+    std::string error;
+    CHECK(commit_edit(state, error) && find_any(state, c)->name == "See" && parent_folder(state, c) == tools);
+    begin_edit_uid(state, tools);
+    state.editor.draft.name = "";
+    CHECK(!commit_edit(state, error) && error == "Give the folder a name.");
+    state.editor.draft.name = "Utilities";
+    state.editor.draft.icon = "C:\\folder.ico";
+    CHECK(commit_edit(state, error)); // no target needed
+    const BarItem& renamed = *find_any(state, tools);
+    CHECK(renamed.name == "Utilities" && renamed.kind == BarItem::Kind::Folder && renamed.children.size() == 3 && renamed.icon == "C:\\folder.ico");
+
+    // The file keeps all of it.
+    Settings loaded;
+    std::vector<BarItem> items;
+    const std::string text = serialize_config(state.settings, state.items);
+    CHECK(text.find("[folder]\nname=Utilities\nicon=C:\\folder.ico\n") != std::string::npos);
+    CHECK(text.find("[folder.app]\nname=B\ntarget=b.exe\n") != std::string::npos);
+    CHECK(parse_config(text, loaded, items, error));
+    CHECK(items.size() == state.items.size());
+    AppState reloaded;
+    set_items(reloaded, items);
+    CHECK(order(reloaded) == order(state));
+    const BarItem& again = reloaded.items[1];
+    CHECK(again.kind == BarItem::Kind::Folder && again.children.size() == 3 && again.children[1].name == "See" && again.children[2].target == "d.exe");
+    CHECK(again.children[0].uid != 0 && again.children[0].uid != again.children[1].uid && again.children[0].uid != again.uid);
+    CHECK(reloaded.items[2].kind == BarItem::Kind::Folder && reloaded.items[2].children.empty());
+    // A stray [folder.app] with no folder before it is kept as an app.
+    CHECK(parse_config("[folder.app]\nname=Stray\ntarget=s.exe\n[separator]\n[folder.app]\nname=Two\ntarget=t.exe\n", loaded, items, error));
+    CHECK(items.size() == 3 && items[0].kind == BarItem::Kind::App && items[0].children.empty() && items[2].name == "Two");
+
+    // Removing: an app from inside, then the folder, whose apps come back
+    // onto the bar where it stood. Nothing is lost.
+    remove_uid(state, c);
+    CHECK(find_any(state, c) == nullptr && find_any(state, tools)->children.size() == 2 && state.status == "Removed See");
+    state.open_folder = tools;
+    remove_uid(state, tools);
+    CHECK(order(state) == "ABDOther" && state.open_folder == 0 && state.status == "Removed folder Utilities");
+    CHECK(find_item(state, b) == 1 && parent_folder(state, b) == 0);
+    remove_uid(state, 9999);
+    CHECK(order(state) == "ABDOther");
+
+    // Moves asked for mid-frame are carried out afterwards, in order; a new
+    // folder takes the place of the app that started it.
+    state.moves = {{b, kNewFolder}, {find_any(state, a)->uid, other}, {9999, other}};
+    apply_moves(state);
+    CHECK(state.moves.empty());
+    CHECK(order(state) == "New folderDOther");
+    CHECK(state.items[0].children.size() == 1 && state.items[0].children[0].uid == b);
+    CHECK(find_any(state, other)->children.size() == 1 && find_any(state, other)->children[0].name == "A");
+}
+
 static void filtering() {
     CHECK(matches_filter("Visual Studio Code", ""));
     CHECK(matches_filter("Visual Studio Code", "studio"));
@@ -478,6 +608,7 @@ int main() {
     edit_dialog();
     files_from_dialogs_and_drops();
     running_apps_are_matched();
+    folders();
     filtering();
     commands_and_defaults();
     std::printf(failures ? "model tests: %d failure(s)\n" : "model tests: all passed\n", failures);

@@ -248,6 +248,38 @@ void draw_app_icon(ImDrawList* draw, const std::string& source, ImVec2 top_left,
     draw->AddText(font, glyph, ImVec2(at.x + (pixels - extent.x) * 0.5f, at.y + (pixels - extent.y) * 0.5f), p.textMuted, ICON_MD_APPS);
 }
 
+void draw_item_icon(ImDrawList* draw, const app::BarItem& item, ImVec2 top_left, float size) {
+    if (item.kind != app::BarItem::Kind::Folder || !item.icon.empty()) {
+        draw_app_icon(draw, item.icon_source(), top_left, size);
+        return;
+    }
+    const Palette& p = palette();
+    const float pixels = std::round(size);
+    const ImVec2 at(std::round(top_left.x), std::round(top_left.y));
+    draw->AddRectFilled(at, ImVec2(at.x + pixels, at.y + pixels), with_alpha(p.textFaint, 70), pixels * 0.22f);
+    const float inset = std::max(2.0f, std::round(pixels * 0.13f));
+    const float gap = std::max(1.0f, std::round(pixels * 0.07f));
+    const float mini = std::floor((pixels - 2.0f * inset - gap) * 0.5f);
+    if (item.children.empty() || mini < 6.0f) {
+        // Nothing in it yet, or no room for miniatures: a plain folder.
+        ImFont* font = fonts().regular;
+        const float glyph = pixels * 0.6f;
+        const ImVec2 extent = font->CalcTextSizeA(glyph, FLT_MAX, 0.0f, ICON_MD_FOLDER);
+        draw->AddText(font, glyph, ImVec2(at.x + (pixels - extent.x) * 0.5f, at.y + (pixels - extent.y) * 0.5f), p.textMuted, ICON_MD_FOLDER);
+        return;
+    }
+    // Up to four, in a grid that is centered whatever it holds: one or two
+    // apps sit in the middle of the tile rather than huddled in a corner.
+    const size_t shown = std::min<size_t>(item.children.size(), 4);
+    const float columns = shown > 1 ? 2.0f : 1.0f, rows = shown > 2 ? 2.0f : 1.0f;
+    const float left = at.x + std::round((pixels - columns * mini - (columns - 1.0f) * gap) * 0.5f);
+    const float top = at.y + std::round((pixels - rows * mini - (rows - 1.0f) * gap) * 0.5f);
+    for (size_t i = 0; i < shown; ++i) {
+        const ImVec2 corner(left + static_cast<float>(i % 2) * (mini + gap), top + static_cast<float>(i / 2) * (mini + gap));
+        draw_app_icon(draw, item.children[i].icon_source(), corner, mini);
+    }
+}
+
 ImVec2 monitor_center() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 bar = viewport->GetCenter();

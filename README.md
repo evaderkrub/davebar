@@ -21,6 +21,13 @@ statically, so no redistributable or installer is needed.
   shortcut, or just drop files onto the bar. A dropped shortcut is read
   through to what it points at, so its icon has no arrow overlay.
 - **Arrange**: drag an icon along the bar. Separators group icons.
+- **Folders**: a folder is an icon that holds apps. Click it and a second bar
+  opens beside the first with the apps inside; click one to open it. Make a
+  folder from an app's right-click menu (*Move to > New folder*), the bar's
+  menu, or *Settings > Apps*. Move apps in and out with *Move to*, add to a
+  folder with the **+** on its bar, and remove a folder without losing its
+  apps: they go back onto the bar. A folder is marked as running when
+  anything in it is.
 - **Right-click an icon**: Open (or Switch to), New window, Run as administrator, Open file location,
   Edit (name, target, arguments, start-in folder, custom icon), Remove.
 - **Right-click the bar**: add apps, add a separator, icon size, Settings,

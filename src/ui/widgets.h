@@ -1,5 +1,6 @@
 // Small drawing helpers shared by the bar, the settings window and the dialogs.
 #pragma once
+#include "app/state.h"
 #include "imgui.h"
 #include <string>
 #include <vector>
@@ -55,6 +56,11 @@ std::vector<std::string> wrapped(const std::string& text, float width, int max_l
 
 // Draws an app icon, or a generic glyph when the source has none.
 void draw_app_icon(ImDrawList* draw, const std::string& source, ImVec2 top_left, float size, ImU32 tint = IM_COL32_WHITE);
+
+// The picture for any bar item. A folder without an icon of its own is a
+// tile showing its first four apps in miniature, so it can be told from
+// another folder at a glance.
+void draw_item_icon(ImDrawList* draw, const app::BarItem& item, ImVec2 top_left, float size);
 
 // Middle of the work area of the monitor the bar is on.
 ImVec2 monitor_center();

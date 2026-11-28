@@ -79,7 +79,8 @@ void picker(app::AppState& s) {
     center_next_window();
     ImGui::SetNextWindowSize(ImVec2(em(32.0f), em(36.0f)), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal(kPickerPopup, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize)) return;
-    heading(kPickerPopup, 1.4f);
+    const app::BarItem* into = app::find_any(s, picker.folder_uid);
+    heading(into ? ("Add apps to " + into->name).c_str() : kPickerPopup, 1.4f);
     muted("Pick from the apps installed on this PC, or browse for any file, folder or shortcut.");
     ImGui::Dummy(ImVec2(0, em(0.2f)));
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -116,7 +117,7 @@ void picker(app::AppState& s) {
                 app::BarItem item;
                 item.name = entry.name;
                 item.target = entry.target;
-                app::add_item(s, std::move(item));
+                app::add_app(s, std::move(item), picker.folder_uid);
             }
             ImDrawList* draw = ImGui::GetWindowDrawList();
             draw_app_icon(draw, entry.target, ImVec2(at.x + em(0.5f), at.y + (row - icon) * 0.5f), icon);
@@ -175,18 +176,25 @@ void editor(app::AppState& s) {
     app::BarItem& draft = editor.draft;
     const float icon = std::round(em(2.6f));
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    draw_app_icon(ImGui::GetWindowDrawList(), draft.icon_source(), at, icon);
+    const bool folder = draft.kind == app::BarItem::Kind::Folder;
+    draw_item_icon(ImGui::GetWindowDrawList(), draft, at, icon);
     ImGui::Dummy(ImVec2(icon, icon));
     ImGui::SameLine(0, em(0.8f));
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + em(0.4f));
-    heading(editor.uid ? kEditorPopup : "New item", 1.4f);
+    heading(folder ? "Folder" : editor.uid ? kEditorPopup : "New item", 1.4f);
     ImGui::Dummy(ImVec2(0, em(0.3f)));
 
     field("Name", "Shown under the icon and in the tooltip", draft.name, false);
-    if (field("Opens", "A program, file, folder or shortcut", draft.target, true)) s.browse = app::Browse::EditTarget;
-    field("Arguments", "Optional", draft.arguments, false);
-    field("Start in", "Defaults to the target's own folder", draft.start_in, false);
-    if (field("Icon", "Defaults to the target's own icon", draft.icon, true)) s.browse = app::Browse::EditIcon;
+    if (folder) {
+        // A folder opens its own bar, so it has nothing to point at; what
+        // goes in it is managed from the bar and the Apps page.
+        if (field("Icon", "Defaults to a tile of the apps inside", draft.icon, true)) s.browse = app::Browse::EditIcon;
+    } else {
+        if (field("Opens", "A program, file, folder or shortcut", draft.target, true)) s.browse = app::Browse::EditTarget;
+        field("Arguments", "Optional", draft.arguments, false);
+        field("Start in", "Defaults to the target's own folder", draft.start_in, false);
+        if (field("Icon", "Defaults to the target's own icon", draft.icon, true)) s.browse = app::Browse::EditIcon;
+    }
 
     if (!editor_error.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, col(p.danger));

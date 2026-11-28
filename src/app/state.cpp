@@ -110,15 +110,26 @@ std::string serialize_config(const Settings& s, const std::vector<BarItem>& item
     out += std::string("reserve_space=") + flag(s.reserve_space) + "\n";
     out += std::string("run_at_startup=") + flag(s.run_at_startup) + "\n";
     out += std::string("show_running=") + flag(s.show_running) + "\n";
-    for (const BarItem& item : items) {
-        if (item.kind == BarItem::Kind::Separator) { out += "\n[separator]\n"; continue; }
-        out += "\n[app]\n";
+    const auto write_app = [&](const BarItem& item, const char* section) {
+        out += std::string("\n") + section + "\n";
         out += "name=" + item.name + "\n";
         out += "target=" + item.target + "\n";
         // Optional fields are left out when empty to keep a hand-edited file short.
         if (!item.arguments.empty()) out += "arguments=" + item.arguments + "\n";
         if (!item.start_in.empty()) out += "start_in=" + item.start_in + "\n";
         if (!item.icon.empty()) out += "icon=" + item.icon + "\n";
+    };
+    for (const BarItem& item : items) {
+        switch (item.kind) {
+        case BarItem::Kind::Separator: out += "\n[separator]\n"; break;
+        case BarItem::Kind::App: write_app(item, "[app]"); break;
+        case BarItem::Kind::Folder:
+            out += "\n[folder]\n";
+            out += "name=" + item.name + "\n";
+            if (!item.icon.empty()) out += "icon=" + item.icon + "\n";
+            for (const BarItem& child : item.children) write_app(child, "[folder.app]");
+            break;
+        }
     }
     return out;
 }
@@ -144,6 +155,14 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
             in_unknown_section = false;
             if (line == "[app]") { list.emplace_back(); current = &list.back(); }
             else if (line == "[separator]") { list.emplace_back(); list.back().kind = BarItem::Kind::Separator; }
+            else if (line == "[folder]") { list.emplace_back(); list.back().kind = BarItem::Kind::Folder; current = &list.back(); }
+            else if (line == "[folder.app]") {
+                // Belongs to the folder just before it. With no folder there
+                // (a hand-edited file) it is kept as an app on the bar
+                // rather than thrown away.
+                if (!list.empty() && list.back().kind == BarItem::Kind::Folder) { list.back().children.emplace_back(); current = &list.back().children.back(); }
+                else { list.emplace_back(); current = &list.back(); }
+            }
             else in_unknown_section = true; // a section from a newer build
             continue;
         }
@@ -294,19 +313,56 @@ void apply(AppState& state, Command command) {
         state.status = "Interface scale " + std::to_string(scale_percent(s.ui_scale)) + "%";
 }
 
+namespace {
+
+void assign_uids(AppState& state, BarItem& item) {
+    item.uid = state.next_uid++;
+    // Only folders hold anything; children on any other kind would be
+    // invisible and unreachable, so they are dropped here.
+    if (item.kind != BarItem::Kind::Folder) item.children.clear();
+    for (BarItem& child : item.children) {
+        child.kind = BarItem::Kind::App;
+        child.children.clear();
+        child.uid = state.next_uid++;
+    }
+}
+
+}
+
 void set_items(AppState& state, std::vector<BarItem> items) {
     state.items = std::move(items);
-    for (BarItem& item : state.items) item.uid = state.next_uid++;
+    for (BarItem& item : state.items) assign_uids(state, item);
+    state.open_folder = 0;
 }
 
 int add_item(AppState& state, BarItem item, int index) {
-    item.uid = state.next_uid++;
+    assign_uids(state, item);
     const int uid = item.uid;
     const int size = static_cast<int>(state.items.size());
     const int at = index < 0 || index > size ? size : index;
     if (item.kind == BarItem::Kind::App) state.status = "Added " + item.name;
     state.items.insert(state.items.begin() + at, std::move(item));
     return uid;
+}
+
+int add_folder(AppState& state, std::string name, int index) {
+    BarItem folder;
+    folder.kind = BarItem::Kind::Folder;
+    folder.name = name.empty() ? std::string("New folder") : std::move(name);
+    const int uid = add_item(state, std::move(folder), index);
+    state.status = "Added folder " + find_any(state, uid)->name;
+    return uid;
+}
+
+int add_app(AppState& state, BarItem item, int folder_uid) {
+    BarItem* folder = folder_uid ? find_any(state, folder_uid) : nullptr;
+    if (!folder || folder->kind != BarItem::Kind::Folder) return add_item(state, std::move(item));
+    item.kind = BarItem::Kind::App;
+    item.children.clear();
+    item.uid = state.next_uid++;
+    state.status = "Added " + item.name + " to " + folder->name;
+    folder->children.push_back(std::move(item));
+    return folder->children.back().uid;
 }
 
 void add_separator(AppState& state, int index) {
@@ -318,9 +374,109 @@ void add_separator(AppState& state, int index) {
 
 void remove_item(AppState& state, int index) {
     if (index < 0 || index >= static_cast<int>(state.items.size())) return;
-    const BarItem& item = state.items[static_cast<size_t>(index)];
-    state.status = item.kind == BarItem::Kind::Separator ? "Removed a separator" : "Removed " + item.name;
-    state.items.erase(state.items.begin() + index);
+    remove_uid(state, state.items[static_cast<size_t>(index)].uid);
+}
+
+void remove_uid(AppState& state, int uid) {
+    if (state.open_folder == uid) state.open_folder = 0;
+    const int index = find_item(state, uid);
+    if (index >= 0) {
+        BarItem item = std::move(state.items[static_cast<size_t>(index)]);
+        state.items.erase(state.items.begin() + index);
+        if (item.kind == BarItem::Kind::Folder) {
+            state.status = "Removed folder " + item.name;
+            state.items.insert(state.items.begin() + index, std::make_move_iterator(item.children.begin()), std::make_move_iterator(item.children.end()));
+        } else {
+            state.status = item.kind == BarItem::Kind::Separator ? "Removed a separator" : "Removed " + item.name;
+        }
+        return;
+    }
+    for (BarItem& folder : state.items) {
+        const auto child = std::find_if(folder.children.begin(), folder.children.end(), [&](const BarItem& item) { return item.uid == uid; });
+        if (child == folder.children.end()) continue;
+        state.status = "Removed " + child->name;
+        folder.children.erase(child);
+        return;
+    }
+}
+
+bool move_to_folder(AppState& state, int uid, int folder_uid) {
+    const BarItem* moving = find_any(state, uid);
+    if (!moving || moving->kind != BarItem::Kind::App || uid == folder_uid) return false;
+    const int from_folder = parent_folder(state, uid);
+    if (from_folder == folder_uid) return false; // already there
+    if (folder_uid != 0) {
+        const BarItem* target = find_any(state, folder_uid);
+        if (!target || target->kind != BarItem::Kind::Folder) return false;
+    }
+    // Lift it out of wherever it is. Nothing below may hold a pointer
+    // across this: the lists reallocate.
+    BarItem item = *moving;
+    int folder_index = -1;
+    if (from_folder) {
+        folder_index = find_item(state, from_folder);
+        std::vector<BarItem>& children = state.items[static_cast<size_t>(folder_index)].children;
+        children.erase(std::find_if(children.begin(), children.end(), [&](const BarItem& child) { return child.uid == uid; }));
+    } else {
+        state.items.erase(state.items.begin() + find_item(state, uid));
+    }
+    if (folder_uid == 0) {
+        state.status = "Moved " + item.name + " to the bar";
+        state.items.insert(state.items.begin() + folder_index + 1, std::move(item));
+    } else {
+        BarItem& target = *find_any(state, folder_uid);
+        state.status = "Moved " + item.name + " to " + target.name;
+        target.children.push_back(std::move(item));
+    }
+    return true;
+}
+
+void move_child(AppState& state, int folder_uid, int from, int to) {
+    BarItem* folder = find_any(state, folder_uid);
+    if (!folder || folder->kind != BarItem::Kind::Folder) return;
+    const int size = static_cast<int>(folder->children.size());
+    if (from < 0 || from >= size || to < 0 || to >= size || from == to) return;
+    const auto begin = folder->children.begin();
+    if (from < to) std::rotate(begin + from, begin + from + 1, begin + to + 1);
+    else std::rotate(begin + to, begin + from, begin + from + 1);
+}
+
+void apply_moves(AppState& state) {
+    const std::vector<AppState::Move> moves = std::move(state.moves);
+    state.moves.clear();
+    for (const AppState::Move& move : moves) {
+        if (move.folder != kNewFolder) { move_to_folder(state, move.uid, move.folder); continue; }
+        // A new folder takes the place of the app that started it, so the
+        // icon the user was pointing at turns into the folder holding it.
+        const int index = find_item(state, move.uid);
+        const BarItem* moving = find_any(state, move.uid);
+        if (!moving || moving->kind != BarItem::Kind::App) continue;
+        const int folder = add_folder(state, "New folder", index);
+        move_to_folder(state, move.uid, folder);
+    }
+}
+
+BarItem* find_any(AppState& state, int uid) {
+    if (uid == 0) return nullptr;
+    for (BarItem& item : state.items) {
+        if (item.uid == uid) return &item;
+        for (BarItem& child : item.children)
+            if (child.uid == uid) return &child;
+    }
+    return nullptr;
+}
+
+const BarItem* find_any(const AppState& state, int uid) { return find_any(const_cast<AppState&>(state), uid); }
+
+int parent_folder(const AppState& state, int uid) {
+    for (const BarItem& item : state.items)
+        for (const BarItem& child : item.children)
+            if (child.uid == uid) return item.uid;
+    return 0;
+}
+
+bool folder_running(const AppState& state, const BarItem& folder) {
+    return std::any_of(folder.children.begin(), folder.children.end(), [&](const BarItem& child) { return item_running(state, child.uid); });
 }
 
 void move_item(AppState& state, int from, int to) {
@@ -340,27 +496,36 @@ int find_item(const AppState& state, int uid) {
 }
 
 bool has_target(const AppState& state, std::string_view target) {
+    const auto matches = [&](const BarItem& item) { return item.kind == BarItem::Kind::App && equals_ignore_case(item.target, target); };
     return std::any_of(state.items.begin(), state.items.end(), [&](const BarItem& item) {
-        return item.kind == BarItem::Kind::App && equals_ignore_case(item.target, target);
+        return matches(item) || std::any_of(item.children.begin(), item.children.end(), matches);
     });
 }
 
 int app_count(const AppState& state) {
-    return static_cast<int>(std::count_if(state.items.begin(), state.items.end(), [](const BarItem& item) { return item.kind == BarItem::Kind::App; }));
+    return static_cast<int>(std::count_if(state.items.begin(), state.items.end(), [](const BarItem& item) { return item.kind != BarItem::Kind::Separator; }));
+}
+
+void launch_uid(AppState& state, int uid, bool elevated) {
+    const BarItem* item = find_any(state, uid);
+    if (!item || item->kind != BarItem::Kind::App) return;
+    state.launches.push_back({item->name, item->target, item->arguments, item->start_in, elevated, false});
+}
+
+void open_uid(AppState& state, int uid) {
+    const BarItem* item = find_any(state, uid);
+    if (!item) return;
+    if (item->kind == BarItem::Kind::Folder) { state.open_folder = state.open_folder == uid ? 0 : uid; return; }
+    if (item->kind != BarItem::Kind::App) return;
+    state.launches.push_back({item->name, item->target, item->arguments, item->start_in, false, item_running(state, uid)});
 }
 
 void request_launch(AppState& state, int index, bool elevated) {
-    if (index < 0 || index >= static_cast<int>(state.items.size())) return;
-    const BarItem& item = state.items[static_cast<size_t>(index)];
-    if (item.kind != BarItem::Kind::App) return;
-    state.launches.push_back({item.name, item.target, item.arguments, item.start_in, elevated, false});
+    if (index >= 0 && index < static_cast<int>(state.items.size())) launch_uid(state, state.items[static_cast<size_t>(index)].uid, elevated);
 }
 
 void open_item(AppState& state, int index) {
-    if (index < 0 || index >= static_cast<int>(state.items.size())) return;
-    const BarItem& item = state.items[static_cast<size_t>(index)];
-    if (item.kind != BarItem::Kind::App) return;
-    state.launches.push_back({item.name, item.target, item.arguments, item.start_in, false, item_running(state, item.uid)});
+    if (index >= 0 && index < static_cast<int>(state.items.size())) open_uid(state, state.items[static_cast<size_t>(index)].uid);
 }
 
 void record_switch(AppState& state, const LaunchRequest& request) {
@@ -377,11 +542,21 @@ void record_launch(AppState& state, const LaunchRequest& request) {
     state.status = "Opened " + request.name;
 }
 
+void request_picker(AppState& state, int folder_uid) {
+    const BarItem* folder = find_any(state, folder_uid);
+    state.picker.folder_uid = folder && folder->kind == BarItem::Kind::Folder ? folder_uid : 0;
+    state.picker.open_requested = true;
+}
+
 void begin_edit(AppState& state, int index) {
+    begin_edit_uid(state, index >= 0 && index < static_cast<int>(state.items.size()) ? state.items[static_cast<size_t>(index)].uid : 0);
+}
+
+void begin_edit_uid(AppState& state, int uid) {
     state.editor = Editor{};
-    if (index >= 0 && index < static_cast<int>(state.items.size())) {
-        state.editor.draft = state.items[static_cast<size_t>(index)];
-        state.editor.uid = state.editor.draft.uid;
+    if (const BarItem* item = find_any(state, uid)) {
+        state.editor.draft = *item;
+        state.editor.uid = uid;
     }
     state.editor.open_requested = true;
 }
@@ -392,16 +567,21 @@ bool commit_edit(AppState& state, std::string& error) {
     draft.target = trim(draft.target);
     draft.icon = trim(draft.icon);
     draft.start_in = trim(draft.start_in);
-    if (draft.target.empty()) { error = "Choose what this item opens."; return false; }
-    if (draft.name.empty()) { error = "Give the item a name."; return false; }
-    draft.kind = BarItem::Kind::App;
-    const int index = find_item(state, state.editor.uid);
-    if (index < 0) {
+    const bool folder = draft.kind == BarItem::Kind::Folder;
+    // A folder opens its own bar; only an app needs something to open.
+    if (!folder && draft.target.empty()) { error = "Choose what this item opens."; return false; }
+    if (draft.name.empty()) { error = folder ? "Give the folder a name." : "Give the item a name."; return false; }
+    if (!folder) draft.kind = BarItem::Kind::App;
+    BarItem* existing = find_any(state, state.editor.uid);
+    if (!existing) {
         add_item(state, std::move(draft));
     } else {
         draft.uid = state.editor.uid;
+        // What the folder holds is edited elsewhere; the dialog's copy of it
+        // is only as fresh as when the dialog opened.
+        draft.children = existing->children;
         state.status = "Saved " + draft.name;
-        state.items[static_cast<size_t>(index)] = std::move(draft);
+        *existing = std::move(draft);
     }
     return true;
 }
@@ -410,13 +590,15 @@ void accept_files(AppState& state, Browse purpose, const std::vector<BarItem>& f
     if (files.empty()) return;
     switch (purpose) {
     case Browse::None: break;
-    case Browse::AddApps: {
+    case Browse::AddApps:
+    case Browse::Drop: {
+        const int folder = purpose == Browse::AddApps ? state.picker.folder_uid : 0;
         int added = 0;
         std::string skipped;
         for (const BarItem& file : files) {
             // Pinning the same thing twice is almost always a slip of the hand.
             if (has_target(state, file.target)) { skipped = file.name; continue; }
-            add_item(state, file);
+            add_app(state, file, folder);
             ++added;
         }
         if (added > 1) state.status = "Added " + std::to_string(added) + " items";

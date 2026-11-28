@@ -52,9 +52,13 @@ void page_header(const app::AppState& s, const char* title, const char* subtitle
 void apps_page(app::AppState& s) {
     const Palette& p = palette();
     page_header(s, "Apps", "Everything on the bar, in order. Drop files onto the bar to pin them, and drag icons along it to rearrange.");
-    if (accent_button(labelled(ICON_MD_ADD, "Add apps").c_str())) s.picker.open_requested = true;
+    if (accent_button(labelled(ICON_MD_ADD, "Add apps").c_str())) app::request_picker(s, 0);
     ImGui::SameLine();
-    if (ImGui::Button(labelled(ICON_MD_FOLDER_OPEN, "Browse").c_str())) s.browse = app::Browse::AddApps;
+    if (ImGui::Button(labelled(ICON_MD_FOLDER_OPEN, "Browse").c_str())) { s.picker.folder_uid = 0; s.browse = app::Browse::AddApps; }
+    ImGui::SameLine();
+    // A new folder goes straight into its dialog: one called "New folder"
+    // is rarely what anyone wants to keep.
+    if (ImGui::Button(labelled(ICON_MD_CREATE_NEW_FOLDER, "Add folder").c_str())) app::begin_edit_uid(s, app::add_folder(s, ""));
     ImGui::SameLine();
     if (ImGui::Button(labelled(ICON_MD_HORIZONTAL_RULE, "Add separator").c_str())) app::add_separator(s);
     ImGui::Dummy(ImVec2(0, em(0.3f)));
@@ -64,12 +68,13 @@ void apps_page(app::AppState& s) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(0.5f), em(0.4f)));
     ImGui::BeginChild("app-list", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const int count = static_cast<int>(s.items.size());
     const float button = ImGui::GetFrameHeight();
     const float spacing = em(0.15f);
-    const float buttons = button * 4.0f + spacing * 3.0f;
-    int move_from = -1, move_to = -1, remove = -1, edit = -1;
-    if (count == 0) {
+    const float buttons = button * 5.0f + spacing * 4.0f;
+    // The list is not touched while it is being drawn: every button only
+    // notes what it wants, and that is carried out after the loop.
+    int edit = 0, remove = 0, reorder_folder = -1, reorder_from = -1, reorder_to = -1;
+    if (s.items.empty()) {
         ImGui::Dummy(ImVec2(0, em(2.0f)));
         const char* empty = "Nothing on the bar yet. Add apps to get started.";
         ImGui::SetCursorPosX(std::max(0.0f, (ImGui::GetWindowWidth() - ImGui::CalcTextSize(empty).x) * 0.5f));
@@ -77,10 +82,13 @@ void apps_page(app::AppState& s) {
         ImGui::TextUnformatted(empty);
         ImGui::PopStyleColor();
     }
-    for (int i = 0; i < count; ++i) {
-        const app::BarItem& item = s.items[static_cast<size_t>(i)];
+    // One row. `parent` is the uid of the folder the item is in, 0 on the
+    // bar; `index` and `count` are its place among its siblings.
+    const auto row = [&](const app::BarItem& item, int parent, int index, int count) {
         const bool separator = item.kind == app::BarItem::Kind::Separator;
-        const float height = std::round(separator ? em(2.0f) : em(3.1f));
+        const bool folder = item.kind == app::BarItem::Kind::Folder;
+        const float indent = parent ? em(2.4f) : 0.0f;
+        const float height = std::round(separator ? em(2.0f) : parent ? em(2.7f) : em(3.1f));
         const float width = ImGui::GetContentRegionAvail().x;
         const ImVec2 at = ImGui::GetCursorScreenPos();
         // Reserve the row first, then place its parts by position; the cursor
@@ -89,9 +97,11 @@ void apps_page(app::AppState& s) {
         const ImVec2 next = ImGui::GetCursorScreenPos();
         if (ImGui::IsMouseHoveringRect(at, ImVec2(at.x + width, at.y + height)) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
             draw->AddRectFilled(at, ImVec2(at.x + width, at.y + height), with_alpha(p.surfaceHovered, 110), ImGui::GetStyle().FrameRounding);
+        // A rule down the side ties a folder's apps to it.
+        if (parent) draw->AddLine(ImVec2(at.x + em(1.6f), at.y - 1.0f), ImVec2(at.x + em(1.6f), at.y + height), p.border);
 
-        const float text_x = at.x + em(3.3f);
-        const float text_width = width - em(3.3f) - buttons - em(1.2f);
+        const float text_x = at.x + indent + em(3.3f);
+        const float text_width = width - indent - em(3.3f) - buttons - em(1.2f);
         if (separator) {
             const float y = std::round(at.y + height * 0.5f);
             const char* label = "Separator";
@@ -100,36 +110,53 @@ void apps_page(app::AppState& s) {
             draw->AddText(ImVec2(text_x, at.y + (height - ImGui::GetFontSize()) * 0.5f), p.textFaint, label);
             draw->AddLine(ImVec2(text_x + label_width + em(0.6f), y), ImVec2(at.x + width - buttons - em(1.2f), y), p.border);
         } else {
-            const float icon = std::round(em(1.9f));
-            draw_app_icon(draw, item.icon_source(), ImVec2(at.x + em(0.7f), at.y + (height - icon) * 0.5f), icon);
+            const float icon = std::round(parent ? em(1.6f) : em(1.9f));
+            draw_item_icon(draw, item, ImVec2(at.x + indent + em(0.7f), at.y + (height - icon) * 0.5f), icon);
             draw->AddText(ImVec2(text_x, at.y + height * 0.5f - ImGui::GetFontSize() * 1.02f), p.text, ellipsized(item.name, text_width).c_str());
             ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.86f);
-            const std::string detail = item.arguments.empty() ? item.target : item.target + "  " + item.arguments;
+            std::string detail = item.arguments.empty() ? item.target : item.target + "  " + item.arguments;
+            if (folder) detail = item.children.empty() ? "Folder, empty" : "Folder, " + std::to_string(item.children.size()) + (item.children.size() == 1 ? " app" : " apps");
             draw->AddText(ImVec2(text_x, at.y + height * 0.5f + ImGui::GetFontSize() * 0.12f), p.textFaint, ellipsized(detail, text_width).c_str());
             ImGui::PopFont();
         }
 
         const std::string uid = std::to_string(item.uid);
         ImGui::SetCursorScreenPos(ImVec2(at.x + width - buttons - em(0.4f), std::round(at.y + (height - button) * 0.5f)));
-        if (icon_button(ICON_MD_KEYBOARD_ARROW_UP, ("up-" + uid).c_str(), "Move earlier", i > 0)) { move_from = i; move_to = i - 1; }
+        if (icon_button(ICON_MD_KEYBOARD_ARROW_UP, ("up-" + uid).c_str(), "Move earlier", index > 0)) { reorder_folder = parent; reorder_from = index; reorder_to = index - 1; }
         ImGui::SameLine(0, spacing);
-        if (icon_button(ICON_MD_KEYBOARD_ARROW_DOWN, ("down-" + uid).c_str(), "Move later", i + 1 < count)) { move_from = i; move_to = i + 1; }
+        if (icon_button(ICON_MD_KEYBOARD_ARROW_DOWN, ("down-" + uid).c_str(), "Move later", index + 1 < count)) { reorder_folder = parent; reorder_from = index; reorder_to = index + 1; }
         ImGui::SameLine(0, spacing);
-        if (icon_button(ICON_MD_EDIT, ("edit-" + uid).c_str(), "Edit", !separator)) edit = i;
+        const std::string move_popup = "move-" + uid;
+        if (icon_button(ICON_MD_DRIVE_FILE_MOVE, move_popup.c_str(), parent ? "Move to another folder or the bar" : "Move into a folder", item.kind == app::BarItem::Kind::App)) ImGui::OpenPopup(move_popup.c_str());
+        if (ImGui::BeginPopup(move_popup.c_str())) {
+            move_targets(s, item.uid);
+            ImGui::EndPopup();
+        }
         ImGui::SameLine(0, spacing);
-        if (icon_button(ICON_MD_DELETE, ("remove-" + uid).c_str(), "Remove from bar")) remove = i;
+        if (icon_button(ICON_MD_EDIT, ("edit-" + uid).c_str(), folder ? "Rename" : "Edit", !separator)) edit = item.uid;
+        ImGui::SameLine(0, spacing);
+        const char* remove_tip = folder ? "Remove the folder; its apps go back onto the bar" : parent ? "Remove from folder" : "Remove from bar";
+        if (icon_button(ICON_MD_DELETE, ("remove-" + uid).c_str(), remove_tip)) remove = item.uid;
         // Ending on an item rather than a bare cursor move keeps ImGui's
         // layout bookkeeping honest; the empty item puts the row gap back.
         ImGui::SetCursorScreenPos(ImVec2(next.x, next.y - ImGui::GetStyle().ItemSpacing.y));
         ImGui::Dummy(ImVec2(0, 0));
+    };
+    const int count = static_cast<int>(s.items.size());
+    for (int i = 0; i < count; ++i) {
+        const app::BarItem& item = s.items[static_cast<size_t>(i)];
+        row(item, 0, i, count);
+        const int inside = static_cast<int>(item.children.size());
+        for (int k = 0; k < inside; ++k) row(item.children[static_cast<size_t>(k)], item.uid, k, inside);
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
 
-    if (edit >= 0) app::begin_edit(s, edit);
-    if (remove >= 0) app::remove_item(s, remove);
-    else if (move_from >= 0) app::move_item(s, move_from, move_to);
+    if (edit) app::begin_edit_uid(s, edit);
+    if (remove) app::remove_uid(s, remove);
+    else if (reorder_from >= 0 && reorder_folder == 0) app::move_item(s, reorder_from, reorder_to);
+    else if (reorder_from >= 0) app::move_child(s, reorder_folder, reorder_from, reorder_to);
 }
 
 void theme_list(app::AppState& s) {

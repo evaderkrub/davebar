@@ -91,13 +91,17 @@ struct Settings {
 };
 
 struct BarItem {
-    enum class Kind { App, Separator };
+    // A folder holds apps of its own and opens them in a second bar. Folders
+    // do not nest: a bar that opens a bar that opens a bar is a menu system,
+    // and this is a launcher.
+    enum class Kind { App, Separator, Folder };
     Kind kind = Kind::App;
     std::string name;
     std::string target;            // file, folder, shortcut or "shell:AppsFolder\<id>"
     std::string arguments;
     std::string start_in;
     std::string icon;              // optional: another file (or "file,index") to take the icon from
+    std::vector<BarItem> children; // the apps in a folder; empty for anything else
     // Identity for the session only: widget ids must survive a reorder, and
     // two items may share a name. Never written to disk.
     int uid = 0;
@@ -107,7 +111,8 @@ struct BarItem {
 };
 
 std::string serialize_config(const Settings& settings, const std::vector<BarItem>& items);
-// key=value lines; "[app]" and "[separator]" start an item whose keys follow.
+// key=value lines; "[app]", "[separator]" and "[folder]" start an item whose
+// keys follow, and each "[folder.app]" is an app inside the folder before it.
 // Unknown keys are skipped so an older build can read a newer file. A
 // malformed value fails the whole parse and leaves both outputs untouched,
 // because a half-applied file is harder to diagnose than defaults.
@@ -182,7 +187,9 @@ struct LaunchRequest {
 };
 
 // What a native file dialog was opened for, so its answer lands in the right place.
-enum class Browse { None, AddApps, EditTarget, EditIcon };
+// Drop is files dragged onto the bar: like AddApps, but always onto the bar
+// itself, whatever folder the picker last had open.
+enum class Browse { None, AddApps, Drop, EditTarget, EditIcon };
 
 struct InstalledApp {
     std::string name;
@@ -197,6 +204,7 @@ struct Picker {
     bool loaded = false;
     std::vector<InstalledApp> apps;
     std::string filter;
+    int folder_uid = 0;            // where picks go: a folder, or 0 for the bar
 };
 
 // The "Edit app" dialog works on a copy so Cancel has nothing to undo.
@@ -242,6 +250,16 @@ struct AppState {
     // not make the saved list look edited.
     std::vector<int> running;
 
+    // The folder whose second bar is showing, or 0.
+    int open_folder = 0;
+    // Moves between the bar and folders asked for while the list was being
+    // drawn; carried out once the frame's drawing is done.
+    struct Move {
+        int uid = 0;
+        int folder = 0;            // a folder's uid, 0 for the bar, kNewFolder for a fresh one
+    };
+    std::vector<Move> moves;
+
     Picker picker;
     Editor editor;
 
@@ -250,6 +268,7 @@ struct AppState {
 };
 
 constexpr size_t kLaunchHistoryLimit = 50;
+constexpr int kNewFolder = -1;
 
 void apply(AppState& state, Command command);
 void set_theme(AppState& state, int theme, int theme_count);
@@ -262,19 +281,45 @@ int add_item(AppState& state, BarItem item, int index = -1); // returns the new 
 void add_separator(AppState& state, int index = -1);
 void remove_item(AppState& state, int index);
 void move_item(AppState& state, int from, int to);
-int find_item(const AppState& state, int uid);                // -1 if gone
-bool has_target(const AppState& state, std::string_view target);
-int app_count(const AppState& state);
+int find_item(const AppState& state, int uid);                // index on the bar itself; -1 if gone or inside a folder
+bool has_target(const AppState& state, std::string_view target); // on the bar or in any folder
+int app_count(const AppState& state);                         // apps and folders on the bar itself
+
+// The same by identity, reaching inside folders, which is what the interface
+// has in hand: an icon knows its uid, not where it currently sits.
+BarItem* find_any(AppState& state, int uid);
+const BarItem* find_any(const AppState& state, int uid);
+int parent_folder(const AppState& state, int uid);            // uid of the folder holding it, 0 if none
+int add_folder(AppState& state, std::string name, int index = -1); // returns the new uid
+int add_app(AppState& state, BarItem item, int folder_uid);   // into a folder, or onto the bar for 0
+// Removing a folder puts its apps back on the bar where it stood: taking a
+// folder away should never silently take a dozen apps with it.
+void remove_uid(AppState& state, int uid);
+// Moves an app into a folder, between folders, or (folder_uid 0) back out
+// onto the bar just after the folder it was in. False if nothing moved.
+bool move_to_folder(AppState& state, int uid, int folder_uid);
+void move_child(AppState& state, int folder_uid, int from, int to);
+void apply_moves(AppState& state);
+// A folder counts as running when anything in it is.
+bool folder_running(const AppState& state, const BarItem& folder);
 
 // Starts the item, always: a second window if it is already open.
 void request_launch(AppState& state, int index, bool elevated);
 // What a plain click means: switch to the app if it has a window open,
 // start it if not.
 void open_item(AppState& state, int index);
+// By identity: apps inside folders have no index on the bar. Opening a
+// folder shows or hides its bar.
+void launch_uid(AppState& state, int uid, bool elevated);
+void open_uid(AppState& state, int uid);
 void record_switch(AppState& state, const LaunchRequest& request);
 void record_launch(AppState& state, const LaunchRequest& request);
 
+// Opens the "Add apps" dialog with its picks going into a folder, or onto
+// the bar for 0.
+void request_picker(AppState& state, int folder_uid);
 void begin_edit(AppState& state, int index);
+void begin_edit_uid(AppState& state, int uid);
 // Copies the draft back. False (with a reason) if the draft cannot be saved.
 bool commit_edit(AppState& state, std::string& error);
 

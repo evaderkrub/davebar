@@ -399,7 +399,7 @@ void Desktop::handle(const SDL_Event& event) {
         break;
     case SDL_EVENT_DROP_FILE:
         // Dropping onto the bar or the settings window pins the file.
-        if (event.drop.data && !sandbox) app::accept_files(state, app::Browse::AddApps, {describe(event.drop.data)});
+        if (event.drop.data && !sandbox) app::accept_files(state, app::Browse::Drop, {describe(event.drop.data)});
         break;
     default: break;
     }
@@ -451,9 +451,12 @@ void Desktop::mark_running() {
     if (sandbox) return;
     state.running.clear();
     if (!state.settings.show_running) return;
+    const auto check = [&](const app::BarItem& item) {
+        if (item.kind == app::BarItem::Kind::App && app::is_running(item.target, program_for(item.target), open_apps)) state.running.push_back(item.uid);
+    };
     for (const app::BarItem& item : state.items) {
-        if (item.kind != app::BarItem::Kind::App) continue;
-        if (app::is_running(item.target, program_for(item.target), open_apps)) state.running.push_back(item.uid);
+        check(item);
+        for (const app::BarItem& child : item.children) check(child);
     }
 }
 

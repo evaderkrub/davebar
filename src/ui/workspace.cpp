@@ -42,6 +42,9 @@ void draw_workspace(app::AppState& s) {
     draw_bar(s);
     draw_settings(s);
     draw_dialogs(s);
+    // Moves between the bar and folders were only noted while the lists
+    // were on screen; nothing is drawing from them any more.
+    app::apply_moves(s);
 }
 
 }
