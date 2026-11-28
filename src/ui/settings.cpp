@@ -318,6 +318,7 @@ void behavior_page(app::AppState& s) {
     toggle_row("Always on top", "Keep the bar above other windows.", &s.settings.always_on_top);
     toggle_row("Reserve screen space", "Maximized windows stop at the bar instead of covering it, as they do for the Windows taskbar.", &s.settings.reserve_space);
     toggle_row("Start with Windows", "Open DaveBar when you sign in.", &s.settings.run_at_startup);
+    toggle_row("Favorite folders button", "A star at the end of the bar that lists folders you choose and opens them in File Explorer.", &s.settings.show_favorites);
     end_card();
 }
 

@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace dbar::platform::shell {
@@ -56,6 +57,10 @@ bool run_at_startup_enabled();
 bool set_run_at_startup(bool enabled, std::string& error);
 
 std::string windows_directory();
+
+// The folders nearly everyone wants a click away, as {name, path}: Desktop,
+// Documents and Downloads, wherever this user keeps them.
+std::vector<std::pair<std::string, std::string>> usual_folders();
 
 // The program file a bar target stands for, if it can be told: a path is
 // made absolute, and a "shell:AppsFolder" entry for a desktop app gives the

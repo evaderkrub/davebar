@@ -446,6 +446,17 @@ Running running_apps() {
     return running;
 }
 
+std::vector<std::pair<std::string, std::string>> usual_folders() {
+    std::vector<std::pair<std::string, std::string>> folders;
+    const std::pair<const char*, const KNOWNFOLDERID*> wanted[] = {{"Desktop", &FOLDERID_Desktop}, {"Documents", &FOLDERID_Documents}, {"Downloads", &FOLDERID_Downloads}};
+    for (const auto& [name, id] : wanted) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(*id, KF_FLAG_DEFAULT, nullptr, &path)) && path && file_exists(path)) folders.emplace_back(name, narrow(path));
+        if (path) CoTaskMemFree(path);
+    }
+    return folders;
+}
+
 std::string windows_directory() {
     std::wstring buffer(MAX_PATH, L'\0');
     buffer.resize(GetWindowsDirectoryW(buffer.data(), static_cast<UINT>(buffer.size())));

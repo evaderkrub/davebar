@@ -87,6 +87,8 @@ struct Settings {
     bool run_at_startup = false;
     // Mark the icons of apps that currently have a window open.
     bool show_running = true;
+    // The star button at the end of the bar that lists favorite folders.
+    bool show_favorites = true;
     bool operator==(const Settings&) const = default;
 };
 
@@ -110,13 +112,26 @@ struct BarItem {
     const std::string& icon_source() const { return icon.empty() ? target : icon; }
 };
 
+// A folder on disk kept one click away: the star button on the bar lists
+// them and opens the chosen one in File Explorer. Nothing to do with the
+// folders that group apps on the bar.
+struct Favorite {
+    std::string name;
+    std::string path;
+    int uid = 0;                   // identity for the session only, as for bar items
+    bool operator==(const Favorite&) const = default;
+};
+
 std::string serialize_config(const Settings& settings, const std::vector<BarItem>& items);
+std::string serialize_config(const Settings& settings, const std::vector<BarItem>& items, const std::vector<Favorite>& favorites);
 // key=value lines; "[app]", "[separator]" and "[folder]" start an item whose
 // keys follow, and each "[folder.app]" is an app inside the folder before it.
 // Unknown keys are skipped so an older build can read a newer file. A
 // malformed value fails the whole parse and leaves both outputs untouched,
 // because a half-applied file is harder to diagnose than defaults.
 bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem>& items, std::string& error);
+// Also reads the "[favorite]" sections (name=, path=).
+bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem>& items, std::vector<Favorite>& favorites, std::string& error);
 
 // Pixel geometry of the bar for the current settings. The window is sized
 // from this and the drawing code lays out with it, so the two cannot disagree.
@@ -189,7 +204,7 @@ struct LaunchRequest {
 // What a native file dialog was opened for, so its answer lands in the right place.
 // Drop is files dragged onto the bar: like AddApps, but always onto the bar
 // itself, whatever folder the picker last had open.
-enum class Browse { None, AddApps, Drop, EditTarget, EditIcon };
+enum class Browse { None, AddApps, Drop, EditTarget, EditIcon, AddFavorite };
 
 struct InstalledApp {
     std::string name;
@@ -252,11 +267,15 @@ struct AppState {
 
     // The folder whose second bar is showing, or 0.
     int open_folder = 0;
+
+    std::vector<Favorite> favorites;
+    bool favorites_open = false;   // the favorites list is showing
     // Moves between the bar and folders asked for while the list was being
     // drawn; carried out once the frame's drawing is done.
     struct Move {
         int uid = 0;
         int folder = 0;            // a folder's uid, 0 for the bar, kNewFolder for a fresh one
+        int index = -1;            // for the bar: where on it, or -1 for just after the folder it leaves
     };
     std::vector<Move> moves;
 
@@ -296,8 +315,9 @@ int add_app(AppState& state, BarItem item, int folder_uid);   // into a folder, 
 // folder away should never silently take a dozen apps with it.
 void remove_uid(AppState& state, int uid);
 // Moves an app into a folder, between folders, or (folder_uid 0) back out
-// onto the bar just after the folder it was in. False if nothing moved.
-bool move_to_folder(AppState& state, int uid, int folder_uid);
+// onto the bar: at `bar_index` if one is given (dropped there by hand), else
+// just after the folder it was in. False if nothing moved.
+bool move_to_folder(AppState& state, int uid, int folder_uid, int bar_index = -1);
 void move_child(AppState& state, int folder_uid, int from, int to);
 void apply_moves(AppState& state);
 // A folder counts as running when anything in it is.
@@ -314,6 +334,14 @@ void launch_uid(AppState& state, int uid, bool elevated);
 void open_uid(AppState& state, int uid);
 void record_switch(AppState& state, const LaunchRequest& request);
 void record_launch(AppState& state, const LaunchRequest& request);
+
+// Favorite folders. A path already in the list is not added twice; a name
+// left empty becomes the folder's own name.
+void set_favorites(AppState& state, std::vector<Favorite> favorites);
+bool add_favorite(AppState& state, std::string path, std::string name = {});
+void remove_favorite(AppState& state, int uid);
+void move_favorite(AppState& state, int from, int to);
+void open_favorite(AppState& state, int uid);
 
 // Opens the "Add apps" dialog with its picks going into a folder, or onto
 // the bar for 0.

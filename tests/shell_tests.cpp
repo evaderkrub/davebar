@@ -150,6 +150,19 @@ static void open_windows_and_programs_are_found() {
     std::printf("installed apps with a program file: %d\n", programs);
     CHECK(programs > 0);
 
+    // The folders a new install offers as favorites exist and are named.
+    const auto usual = shell::usual_folders();
+    CHECK(!usual.empty());
+    for (const auto& [name, path] : usual) {
+        std::error_code ignored;
+        CHECK(!name.empty());
+        CHECK(std::filesystem::is_directory(std::filesystem::path(std::u8string(path.begin(), path.end())), ignored));
+        // And each has an icon for the list.
+        shell::Image image;
+        std::string error;
+        CHECK(shell::load_icon(path, 24, image, error));
+    }
+
     // What is open now. Whatever the desktop holds, the answer is well formed
     // and the same when asked twice in a row.
     const shell::Running running = shell::running_apps();

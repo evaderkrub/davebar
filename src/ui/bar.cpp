@@ -16,10 +16,20 @@ namespace dbar::ui {
 namespace {
 
 constexpr const char* kFolderPopup = "folder-bar";
+constexpr const char* kFavoritesPopup = "favorites";
 
 int marks_drawn = 0;       // running marks on the last frame
 float scroll = 0.0f;       // pixels scrolled along the bar when the apps overflow it
 int dragged_uid = 0;       // item that has been moved during the current press
+bool drag_alive = false;   // something on either bar is being held this frame
+// Where the app being dragged would land if it were let go now: inside a
+// folder, or (dragged out of a folder) at a place on the main bar. Worked out
+// while the button is down and acted on when it comes up.
+int drop_folder = 0;
+int drop_index = -1;
+// Where the main bar's cells are this frame, along the bar. The folder's bar
+// needs them to tell what an app dragged out of it is over.
+std::vector<float> bar_starts, bar_extents;
 int pending_remove = 0;    // item a menu asked to remove; done once drawing is over
 int popup_folder = 0;      // folder the second bar is currently showing
 // The folder whose bar was just dismissed by the very press that is still
@@ -27,6 +37,9 @@ int popup_folder = 0;      // folder the second bar is currently showing
 // close it on the way down and open it again on the way up.
 int suppress_folder = 0;
 ImRect folder_anchor;      // where the open folder's icon is, in screen coordinates
+bool favorites_shown = false;      // the favorites list was open last frame
+bool suppress_favorites = false;   // as suppress_folder, for the star button
+ImRect favorites_anchor;
 
 // A bar-shaped area: the main bar or a folder's. Everything is laid out in
 // (along, across) and turned into screen positions here, so the same code
@@ -203,8 +216,9 @@ void bar_menu(app::AppState& s) {
 // laid along the same direction, opening on the side away from the screen
 // edge and centered on the folder's icon. Drawn as a popup of the main bar
 // so that a click anywhere else puts it away.
-void folder_bar(app::AppState& s, const app::BarMetrics& m, const NameFont& font, const Strip& bar) {
+void folder_bar(app::AppState& s, const app::BarMetrics& m, const NameFont& font, const Strip& bar, ImDrawList* bar_draw) {
     const Palette& p = palette();
+    const ImGuiIO& io = ImGui::GetIO();
     const app::BarItem* folder = app::find_any(s, s.open_folder);
     if (folder && folder->kind != app::BarItem::Kind::Folder) folder = nullptr;
     if (!folder) s.open_folder = 0;
@@ -224,7 +238,8 @@ void folder_bar(app::AppState& s, const app::BarMetrics& m, const NameFont& font
     const float margin = static_cast<float>(m.margin);
     const float button = static_cast<float>(m.icon + 2 * m.pad);
     const float content = static_cast<float>(app::content_extent(m, children, lines));
-    strip.length = margin + content + (children.empty() ? 0.0f : margin) + button + margin;
+    // Close button, the apps, add button, with a rule between each part.
+    strip.length = margin + button + margin + content + (children.empty() ? 0.0f : margin) + button + margin;
 
     // Beside the main bar, centered on the folder's icon, kept within the
     // bar's own span so it cannot hang off the end of the screen.
@@ -265,26 +280,118 @@ void folder_bar(app::AppState& s, const app::BarMetrics& m, const NameFont& font
     const float cell_cross = static_cast<float>(m.cell_cross);
     const float cross_start = std::round((strip.cross - cell_cross) * 0.5f);
     ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float glyph = std::clamp(static_cast<float>(m.icon) * 0.62f, 14.0f * s.dpi_scale, 30.0f * s.dpi_scale);
+    const float button_cross = std::round((strip.cross - button) * 0.5f);
     float cursor = margin;
-    char id[48];
+    // The way out that needs no knowing: an x at the head of the bar.
+    if (glyph_button("###Close folder", ICON_MD_CLOSE, strip.at(cursor, button_cross), button, glyph, "Close")) close = true;
+    cursor += button;
+    draw->AddLine(strip.at(cursor + margin * 0.5f, strip.cross * 0.25f), strip.at(cursor + margin * 0.5f, strip.cross * 0.75f), p.border);
+    cursor += margin;
+
+    const int count = static_cast<int>(children.size());
+    std::vector<float> starts(children.size()), extents(children.size());
     for (size_t i = 0; i < children.size(); ++i) {
+        starts[i] = cursor;
+        extents[i] = static_cast<float>(app::item_extent(m, children[i], lines[i]));
+        cursor += extents[i];
+    }
+    const ImVec2 strip_size = strip.box(strip.length, strip.cross);
+    const ImRect own(strip.origin, ImVec2(strip.origin.x + strip_size.x, strip.origin.y + strip_size.y));
+    const ImVec2 bar_size = bar.box(bar.length, bar.cross);
+    const ImRect main_bar(bar.origin, ImVec2(bar.origin.x + bar_size.x, bar.origin.y + bar_size.y));
+    int move_from = -1, move_to = -1;
+    char id[48];
+    for (int index = 0; index < count; ++index) {
+        const size_t i = static_cast<size_t>(index);
         const app::BarItem& child = children[i];
-        const float extent = static_cast<float>(app::item_extent(m, child, lines[i]));
-        const ImVec2 min = strip.at(cursor, cross_start);
+        const float extent = extents[i];
+        const ImVec2 min = strip.at(starts[i], cross_start);
         const ImVec2 size = strip.box(extent, cell_cross);
         ImGui::SetCursorScreenPos(min);
         std::snprintf(id, sizeof(id), "app-%d", child.uid);
         const bool pressed = ImGui::InvisibleButton(id, size);
         const bool hovered = ImGui::IsItemHovered();
-        if (hovered || ImGui::IsItemActive())
-            draw->AddRectFilled(min, ImVec2(min.x + size.x, min.y + size.y), ImGui::IsItemActive() ? p.surfaceActive : p.surfaceHovered, static_cast<float>(m.pad) * 1.2f);
-        draw_cell(s, child, m, font, strip, s.settings.edge, cursor, cross_start, min, size, names[i]);
-        if (pressed) {
+        const bool active = ImGui::IsItemActive();
+        // Let go after a drag: onto another folder, onto the main bar, or
+        // nowhere in particular, which leaves it where it was.
+        if (ImGui::IsItemDeactivated() && dragged_uid == child.uid) {
+            if (drop_folder) s.moves.push_back({child.uid, drop_folder});
+            else if (drop_index >= 0) s.moves.push_back({child.uid, 0, drop_index});
+        }
+        bool outside = false;
+        if (active) {
+            drag_alive = true;
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, std::max(3.0f, static_cast<float>(m.icon) * 0.2f))) {
+                dragged_uid = child.uid;
+                drop_folder = 0;
+                drop_index = -1;
+                if (own.Contains(io.MousePos)) {
+                    // Along its own bar it trades places with its neighbours,
+                    // exactly as icons do on the main one.
+                    const float pointer = strip.vertical ? io.MousePos.y - strip.origin.y : io.MousePos.x - strip.origin.x;
+                    int target = index;
+                    for (int j = 0; j < count; ++j) {
+                        const float middle = starts[static_cast<size_t>(j)] + extents[static_cast<size_t>(j)] * 0.5f;
+                        if (j > index && pointer >= middle) target = j;
+                        if (j < index && pointer <= middle) { target = j; break; }
+                    }
+                    if (target != index) { move_from = index; move_to = target; }
+                } else {
+                    outside = true;
+                    if (main_bar.Contains(io.MousePos)) {
+                        // Over the main bar: into another folder if it is on
+                        // the middle of one, else between the two icons it
+                        // is nearest.
+                        const float pointer = bar.vertical ? io.MousePos.y - bar.origin.y : io.MousePos.x - bar.origin.x;
+                        const int bar_count = static_cast<int>(std::min(bar_starts.size(), s.items.size()));
+                        drop_index = bar_count;
+                        for (int j = 0; j < bar_count; ++j) {
+                            const float from = bar_starts[static_cast<size_t>(j)], span = bar_extents[static_cast<size_t>(j)];
+                            const app::BarItem& over = s.items[static_cast<size_t>(j)];
+                            if (over.kind == app::BarItem::Kind::Folder && over.uid != folder->uid && pointer > from + span * 0.25f && pointer < from + span * 0.75f) {
+                                drop_folder = over.uid;
+                                drop_index = -1;
+                                break;
+                            }
+                            if (pointer < from + span * 0.5f) { drop_index = j; break; }
+                        }
+                    }
+                }
+            }
+        }
+        const bool dragging = active && dragged_uid == child.uid;
+        if (dragging) draw->AddRectFilled(min, ImVec2(min.x + size.x, min.y + size.y), p.accentFill, static_cast<float>(m.pad) * 1.2f);
+        else if (hovered || active)
+            draw->AddRectFilled(min, ImVec2(min.x + size.x, min.y + size.y), active ? p.surfaceActive : p.surfaceHovered, static_cast<float>(m.pad) * 1.2f);
+        draw_cell(s, child, m, font, strip, s.settings.edge, starts[i], cross_start, min, size, names[i]);
+        if (outside) {
+            // Off its own bar the icon travels with the pointer, and the
+            // main bar shows where it would go.
+            const float icon = static_cast<float>(m.icon);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(static_cast<float>(m.pad), static_cast<float>(m.pad)));
+            if (ImGui::BeginTooltip()) {
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                ImGui::Dummy(ImVec2(icon, icon));
+                draw_item_icon(ImGui::GetWindowDrawList(), child, at, icon);
+                ImGui::EndTooltip();
+            }
+            ImGui::PopStyleVar();
+            if (drop_index >= 0 && !bar_starts.empty()) {
+                const size_t last = bar_starts.size() - 1;
+                const float where = static_cast<size_t>(drop_index) <= last ? bar_starts[static_cast<size_t>(drop_index)] : bar_starts[last] + bar_extents[last];
+                const float line = std::max(2.0f, std::round(3.0f * s.dpi_scale));
+                const ImVec2 a = bar.at(std::round(where - line * 0.5f), std::round(bar.cross * 0.12f));
+                const ImVec2 mark = bar.box(line, std::round(bar.cross * 0.76f));
+                bar_draw->AddRectFilled(a, ImVec2(a.x + mark.x, a.y + mark.y), p.accent, line * 0.5f);
+            }
+        }
+        if (pressed && dragged_uid != child.uid) {
             click_app(s, child.uid);
             // The folder has done its job once something in it is opened.
             close = true;
         }
-        if (!m.labels && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        if (!m.labels && dragged_uid == 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(0.7f), em(0.4f)));
             ImGui::SetTooltip("%s", child.name.c_str());
             ImGui::PopStyleVar();
@@ -294,18 +401,18 @@ void folder_bar(app::AppState& s, const app::BarMetrics& m, const NameFont& font
             app_menu(s, child);
             ImGui::EndPopup();
         }
-        cursor += extent;
     }
     if (!children.empty()) {
         const float rule = cursor + margin * 0.5f;
         draw->AddLine(strip.at(rule, strip.cross * 0.25f), strip.at(rule, strip.cross * 0.75f), p.border);
         cursor += margin;
     }
-    const float glyph = std::clamp(static_cast<float>(m.icon) * 0.62f, 14.0f * s.dpi_scale, 30.0f * s.dpi_scale);
-    if (folder && glyph_button("###Add to folder", ICON_MD_ADD, strip.at(cursor, std::round((strip.cross - button) * 0.5f)), button, glyph, "Add apps to this folder")) {
+    if (folder && glyph_button("###Add to folder", ICON_MD_ADD, strip.at(cursor, button_cross), button, glyph, "Add apps to this folder")) {
         app::request_picker(s, folder->uid);
         close = true;
     }
+    // Only now, with nothing left to draw from the list.
+    if (folder && move_from >= 0) app::move_child(s, folder->uid, move_from, move_to);
     if (close || s.open_folder == 0) {
         ImGui::CloseCurrentPopup();
         popup_folder = 0;
@@ -313,6 +420,89 @@ void folder_bar(app::AppState& s, const app::BarMetrics& m, const NameFont& font
     }
     ImGui::EndPopup();
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) suppress_folder = 0;
+}
+
+// The list behind the star button: favorite folders by name, each one click
+// from File Explorer. A list rather than another strip of icons, because
+// folders all look alike and it is the name that tells them apart.
+void favorites_list(app::AppState& s, const Strip& bar) {
+    const Palette& p = palette();
+    if (s.favorites_open && !favorites_shown) {
+        ImGui::OpenPopup(kFavoritesPopup);
+        favorites_shown = true;
+    }
+    // Beside the bar, lined up with the button that opened it.
+    const float gap = std::round(2.0f * s.dpi_scale);
+    ImVec2 pos, pivot;
+    switch (s.settings.edge) {
+    case app::Edge::Bottom: pos = ImVec2(favorites_anchor.Max.x, bar.origin.y - gap); pivot = ImVec2(1, 1); break;
+    case app::Edge::Top: pos = ImVec2(favorites_anchor.Max.x, bar.origin.y + bar.cross + gap); pivot = ImVec2(1, 0); break;
+    case app::Edge::Left: pos = ImVec2(bar.origin.x + bar.cross + gap, favorites_anchor.Max.y); pivot = ImVec2(0, 1); break;
+    case app::Edge::Right: pos = ImVec2(bar.origin.x - gap, favorites_anchor.Max.y); pivot = ImVec2(1, 1); break;
+    }
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Always, pivot);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(0.5f), em(0.5f)));
+    const bool open = ImGui::BeginPopup(kFavoritesPopup, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar();
+    if (!open) {
+        if (favorites_shown) {
+            // Put away by a click somewhere else; if that click is on the
+            // star itself and still held, its release must not reopen it.
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) suppress_favorites = true;
+            favorites_shown = false;
+            s.favorites_open = false;
+        }
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) suppress_favorites = false;
+        return;
+    }
+
+    ImGui::PushFont(fonts().bold, ImGui::GetStyle().FontSizeBase * 0.85f);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(p.textFaint));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + em(0.4f));
+    ImGui::TextUnformatted("FAVORITE FOLDERS");
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+
+    // Wide enough for the longest name, within reason.
+    float width = em(15.0f);
+    for (const app::Favorite& favorite : s.favorites) width = std::max(width, ImGui::CalcTextSize(favorite.name.c_str()).x + em(4.0f));
+    width = std::min(width, em(28.0f));
+    const float row = std::round(em(2.3f));
+    const float icon = std::round(em(1.5f));
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    int remove = 0, move_from = -1, move_to = -1;
+    const int count = static_cast<int>(s.favorites.size());
+    for (int i = 0; i < count; ++i) {
+        const app::Favorite& favorite = s.favorites[static_cast<size_t>(i)];
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const std::string id = "###favorite-" + std::to_string(favorite.uid);
+        if (ImGui::Selectable(id.c_str(), false, 0, ImVec2(width, row))) app::open_favorite(s, favorite.uid);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", favorite.path.c_str());
+        draw_app_icon(draw, favorite.path, ImVec2(at.x + em(0.4f), at.y + (row - icon) * 0.5f), icon);
+        draw->AddText(ImVec2(at.x + em(2.5f), at.y + (row - ImGui::GetFontSize()) * 0.5f), p.text, ellipsized(favorite.name, width - em(3.0f)).c_str());
+        if (ImGui::BeginPopupContextItem(("favorite-menu-" + std::to_string(favorite.uid)).c_str())) {
+            if (menu_item(ICON_MD_OPEN_IN_NEW, "Open")) { app::open_favorite(s, favorite.uid); s.favorites_open = false; }
+            if (menu_item(ICON_MD_KEYBOARD_ARROW_UP, "Move up", nullptr, false, i > 0)) { move_from = i; move_to = i - 1; }
+            if (menu_item(ICON_MD_KEYBOARD_ARROW_DOWN, "Move down", nullptr, false, i + 1 < count)) { move_from = i; move_to = i + 1; }
+            ImGui::Separator();
+            if (menu_item(ICON_MD_DELETE, "Remove from favorites")) remove = favorite.uid;
+            ImGui::EndPopup();
+        }
+    }
+    if (s.favorites.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, col(p.textMuted));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + em(0.4f));
+        ImGui::TextUnformatted("No favorite folders yet.");
+        ImGui::PopStyleColor();
+    }
+    ImGui::Separator();
+    if (ImGui::Selectable(labelled(ICON_MD_CREATE_NEW_FOLDER, "Add a folder").c_str(), false, 0, ImVec2(width, row))) s.browse = app::Browse::AddFavorite;
+    if (!s.favorites_open) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) suppress_favorites = false;
+
+    if (remove) app::remove_favorite(s, remove);
+    else if (move_from >= 0) app::move_favorite(s, move_from, move_to);
 }
 
 }
@@ -388,11 +578,12 @@ void draw_bar(app::AppState& s) {
     case app::Edge::Right: draw->AddLine(origin, ImVec2(origin.x, origin.y + viewport->Size.y), p.border); break;
     }
 
-    // The two buttons at the end are plain squares even when apps have labels.
+    // The buttons at the end are plain squares even when apps have labels.
     const float button = static_cast<float>(m.icon + 2 * m.pad);
     const float button_gap = static_cast<float>(std::max(2, m.gap / 2));
     const float margin = static_cast<float>(m.margin);
-    const float trail = margin + button * 2.0f + button_gap + margin * 2.0f;
+    const float end_buttons = s.settings.show_favorites ? 3.0f : 2.0f;
+    const float trail = margin + button * end_buttons + button_gap * (end_buttons - 1.0f) + margin * 2.0f;
     const float cell_extent = static_cast<float>(m.cell_along);
     const float cell_cross = static_cast<float>(m.cell_cross);
     const float cross_start = std::round((cross - cell_cross) * 0.5f);
@@ -416,7 +607,10 @@ void draw_bar(app::AppState& s) {
 
     // Positions first: dragging needs to know where every neighbour is.
     // Cells sit edge to edge; the spacing is inside them, around the icon.
-    std::vector<float> starts(static_cast<size_t>(count)), extents(static_cast<size_t>(count));
+    std::vector<float>& starts = bar_starts;
+    std::vector<float>& extents = bar_extents;
+    starts.assign(static_cast<size_t>(count), 0.0f);
+    extents.assign(static_cast<size_t>(count), 0.0f);
     float cursor = start;
     for (int i = 0; i < count; ++i) {
         starts[static_cast<size_t>(i)] = cursor;
@@ -426,7 +620,7 @@ void draw_bar(app::AppState& s) {
 
     marks_drawn = 0;
     int move_from = -1, move_to = -1;
-    bool any_active = false;
+    drag_alive = false;
     const app::BarItem* tooltip = nullptr;
     const ImVec2 clip_min = strip.at(margin, 0.0f);
     const ImVec2 clip_extent = strip.box(available, cross);
@@ -436,18 +630,34 @@ void draw_bar(app::AppState& s) {
     // separators alike. The item swaps once the pointer reaches the middle of
     // a neighbour: any earlier and two differently sized items trade places
     // forever.
-    const auto drag = [&](int i, int uid) {
+    //
+    // A folder is also somewhere to put an app: let go over the middle half
+    // of a folder's icon and the app goes into it. So an app does not trade
+    // places with a folder until it is most of the way across, which leaves
+    // the middle free to mean "in here".
+    const auto drag = [&](int i, const app::BarItem& item) {
+        const int uid = item.uid;
+        if (ImGui::IsItemDeactivated() && dragged_uid == uid && drop_folder) s.moves.push_back({uid, drop_folder});
         if (!ImGui::IsItemActive()) return;
-        any_active = true;
+        drag_alive = true;
         if (!ImGui::IsMouseDragging(ImGuiMouseButton_Left, std::max(3.0f, static_cast<float>(m.icon) * 0.2f))) return;
         const float pointer = vertical ? io.MousePos.y - origin.y : io.MousePos.x - origin.x;
+        const float across = vertical ? io.MousePos.x - origin.x : io.MousePos.y - origin.y;
+        const bool droppable = item.kind == app::BarItem::Kind::App && across >= 0.0f && across < cross;
         int target = i;
+        int into = 0;
         for (int j = 0; j < count; ++j) {
-            const float middle = starts[static_cast<size_t>(j)] + extents[static_cast<size_t>(j)] * 0.5f;
-            if (j > i && pointer >= middle) target = j;
-            if (j < i && pointer <= middle) { target = j; break; }
+            const float from = starts[static_cast<size_t>(j)], span = extents[static_cast<size_t>(j)];
+            const bool holds = droppable && j != i && s.items[static_cast<size_t>(j)].kind == app::BarItem::Kind::Folder;
+            const float near_side = from + span * (holds ? 0.25f : 0.5f);
+            const float far_side = from + span * (holds ? 0.75f : 0.5f);
+            if (holds && pointer > near_side && pointer < far_side) into = s.items[static_cast<size_t>(j)].uid;
+            if (j > i && pointer >= far_side) target = j;
+            if (j < i && pointer <= near_side) { target = j; break; }
         }
         if (target != i) { move_from = i; move_to = target; }
+        drop_folder = into;
+        drop_index = -1;
         dragged_uid = uid;
     };
     for (int i = 0; i < count; ++i) {
@@ -470,7 +680,7 @@ void draw_bar(app::AppState& s) {
             const ImVec2 grab_size = strip.box(grab, cell_cross);
             ImGui::SetCursorScreenPos(grab_min);
             ImGui::InvisibleButton(id, grab_size);
-            drag(i, item.uid);
+            drag(i, item);
             // Lighting up under the pointer is what says it can be picked
             // up and moved.
             const bool held = ImGui::IsItemActive();
@@ -499,11 +709,17 @@ void draw_bar(app::AppState& s) {
         const bool pressed = ImGui::InvisibleButton(id, size);
         const bool hovered = ImGui::IsItemHovered();
         const bool active = ImGui::IsItemActive();
-        drag(i, item.uid);
+        drag(i, item);
         const bool dragging = active && dragged_uid == item.uid;
         const bool showing = folder && s.open_folder == item.uid;
         if (dragging) draw->AddRectFilled(min, max, p.accentFill, static_cast<float>(m.pad) * 1.2f);
         else if (hovered || active || showing) draw->AddRectFilled(min, max, active || showing ? p.surfaceActive : p.surfaceHovered, static_cast<float>(m.pad) * 1.2f);
+        // The folder an app is being held over says so: letting go now
+        // puts the app in it.
+        if (folder && drop_folder == item.uid && dragged_uid != 0) {
+            draw->AddRectFilled(min, max, p.accentFill, static_cast<float>(m.pad) * 1.2f);
+            draw->AddRect(min, max, p.accent, static_cast<float>(m.pad) * 1.2f, 0, std::max(1.0f, std::round(2.0f * s.dpi_scale)));
+        }
         if (showing) folder_anchor = ImRect(min, max);
         draw_cell(s, item, m, font, strip, s.settings.edge, along, cross_start, min, size, names[static_cast<size_t>(i)]);
 
@@ -524,7 +740,6 @@ void draw_bar(app::AppState& s) {
         }
     }
     draw->PopClipRect();
-    if (!any_active) dragged_uid = 0;
 
     if (app::app_count(s) == 0) {
         const char* hint = vertical ? "" : "Drop apps here, or press + to pick them";
@@ -538,8 +753,17 @@ void draw_bar(app::AppState& s) {
     const float button_cross = std::round((cross - button) * 0.5f);
     const float settings_at = length - margin - button;
     const float add_at = settings_at - button_gap - button;
-    const float rule = add_at - margin;
+    const float favorites_at = add_at - button_gap - button;
+    const float rule = (s.settings.show_favorites ? favorites_at : add_at) - margin;
     draw->AddLine(strip.at(rule, cross * 0.25f), strip.at(rule, cross * 0.75f), p.border);
+    if (s.settings.show_favorites) {
+        const ImVec2 corner = strip.at(favorites_at, button_cross);
+        if (s.favorites_open) draw->AddRectFilled(corner, ImVec2(corner.x + button, corner.y + button), p.surfaceActive, button * 0.22f);
+        if (glyph_button("###Favorites", ICON_MD_STAR, corner, button, glyph, "Favorite folders") && !suppress_favorites) s.favorites_open = !s.favorites_open;
+        favorites_anchor = ImRect(corner, ImVec2(corner.x + button, corner.y + button));
+    } else {
+        s.favorites_open = false;
+    }
     if (glyph_button("###Add apps", ICON_MD_ADD, strip.at(add_at, button_cross), button, glyph, "Add apps")) app::request_picker(s, 0);
     if (glyph_button("###Settings", ICON_MD_SETTINGS, strip.at(settings_at, button_cross), button, glyph, "Settings")) app::apply(s, app::Command::ToggleSettings);
 
@@ -553,8 +777,15 @@ void draw_bar(app::AppState& s) {
         bar_menu(s);
         ImGui::EndPopup();
     }
-    folder_bar(s, m, font, strip);
+    folder_bar(s, m, font, strip, draw);
+    favorites_list(s, strip);
     ImGui::End();
+    // Both bars have had their say about what is being held.
+    if (!drag_alive) {
+        dragged_uid = 0;
+        drop_folder = 0;
+        drop_index = -1;
+    }
 
     // The list is only changed here, after everything that was drawn from it.
     if (pending_remove) app::remove_uid(s, pending_remove);

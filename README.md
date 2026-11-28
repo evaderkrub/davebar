@@ -24,10 +24,19 @@ statically, so no redistributable or installer is needed.
 - **Folders**: a folder is an icon that holds apps. Click it and a second bar
   opens beside the first with the apps inside; click one to open it. Make a
   folder from an app's right-click menu (*Move to > New folder*), the bar's
-  menu, or *Settings > Apps*. Move apps in and out with *Move to*, add to a
-  folder with the **+** on its bar, and remove a folder without losing its
-  apps: they go back onto the bar. A folder is marked as running when
+  menu, or *Settings > Apps*. Drag an app onto the middle of a folder's icon
+  to put it in. With the folder open, drag its apps along its bar to
+  rearrange them, or out onto the main bar: a line shows where the app will
+  land, and letting go over another folder puts it in that one. *Move to* in
+  an app's menu does the same. Add to a folder with the **+** on its bar,
+  close it with the **x** at its head, and remove a folder without losing
+  its apps: they go back onto the bar. A folder is marked as running when
   anything in it is.
+- **Favorite folders**: the star at the end of the bar lists folders on disk
+  that you choose; click one to open it in File Explorer. *Add a folder* at
+  the foot of the list picks more, and right-clicking an entry reorders or
+  removes it. A new install starts with Desktop, Documents and Downloads.
+  The button can be hidden under *Settings > Behavior*.
 - **Right-click an icon**: Open (or Switch to), New window, Run as administrator, Open file location,
   Edit (name, target, arguments, start-in folder, custom icon), Remove.
 - **Right-click the bar**: add apps, add a separator, icon size, Settings,

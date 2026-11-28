@@ -91,6 +91,8 @@ static void reset(ImGuiTestContext* ctx) {
     s.running.clear();
     s.open_folder = 0;
     s.moves.clear();
+    s.favorites.clear();
+    s.favorites_open = false;
     ctx->Yield(6);
 }
 
@@ -1025,6 +1027,207 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(app::find_item(s, notepad) == 1 && s.items[1].name == "Notepad");
         ctx->ItemClick(("**/###remove-" + std::to_string(games)).c_str());
         IM_CHECK(app::find_any(s, games) == nullptr);
+    });
+
+    add("apps_are_dragged_into_and_out_of_folders", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        const auto folder_window = []() -> ImGuiWindow* {
+            for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows)
+                if ((window->Flags & ImGuiWindowFlags_Popup) && !(window->Flags & (ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_ChildMenu | ImGuiWindowFlags_Modal)) && window->WasActive && !window->Hidden) return window;
+            return nullptr;
+        };
+        const auto child_ref = [](int uid) { return "app-" + std::to_string(uid); };
+        const int explorer = s.items[0].uid, notepad = s.items[1].uid, prompt = s.items[2].uid;
+        const int box = app::add_folder(s, "Box", 1);
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "FBNCT");
+
+        // Let go of an app over a folder's icon and it goes into the folder,
+        // without opening the app or the folder.
+        ctx->ItemDragAndDrop(bar_item(s.items[2]).c_str(), bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "FBCT");
+        IM_CHECK(s.items[1].children.size() == 1 && s.items[1].children[0].uid == notepad);
+        IM_CHECK(s.launched.empty() && s.open_folder == 0);
+        // From the other side too.
+        ctx->ItemDragAndDrop(bar_item(s.items[0]).c_str(), bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "BCT");
+        IM_CHECK(s.items[0].children.size() == 2 && s.items[0].children[1].uid == explorer);
+        // Carried right across a folder to its far side, an app still just
+        // changes places with it.
+        IM_CHECK(s.items[1].uid == prompt);
+        const ImRect box_cell = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull;
+        ctx->MouseMove(bar_item(s.items[1]).c_str());
+        ctx->MouseDown(ImGuiMouseButton_Left);
+        ctx->MouseMoveToPos(ImVec2(box_cell.Min.x + box_cell.GetWidth() * 0.1f, box_cell.GetCenter().y));
+        ctx->MouseUp(ImGuiMouseButton_Left);
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "CBT" && s.items[1].children.size() == 2);
+        IM_CHECK(s.launched.empty());
+
+        // The folder's bar has an x at its head that puts it away.
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.open_folder, box);
+        ImGuiWindow* second = folder_window();
+        IM_CHECK(second != nullptr);
+        ctx->SetRef(second->ID);
+        const ImGuiTestItemInfo x = ctx->ItemInfo("###Close folder");
+        IM_CHECK(x.ID != 0 && x.RectFull.Max.x <= ctx->ItemInfo(child_ref(notepad).c_str()).RectFull.Min.x);
+        ctx->Yield(6);
+        capture(ctx, "33-folder-bar-close", "//$FOCUSED");
+        ctx->ItemClick("###Close folder");
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.open_folder, 0);
+        IM_CHECK(s.launched.empty());
+
+        // Inside the folder's bar, dragging rearranges its apps.
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(4);
+        ctx->SetRef(folder_window()->ID);
+        ctx->ItemDragAndDrop(child_ref(notepad).c_str(), child_ref(explorer).c_str());
+        ctx->Yield(4);
+        IM_CHECK(s.items[1].children.size() == 2 && s.items[1].children[0].uid == explorer && s.items[1].children[1].uid == notepad);
+        IM_CHECK(s.launched.empty() && s.open_folder == box);
+
+        // Dragged out over the main bar, an app lands where it is let go:
+        // here just before the last icon.
+        const ImRect last = ctx->ItemInfo(bar_item(s.items[2]).c_str()).RectFull;
+        ctx->SetRef(folder_window()->ID);
+        ctx->MouseMove(child_ref(notepad).c_str());
+        ctx->MouseDown(ImGuiMouseButton_Left);
+        ctx->MouseMoveToPos(ImVec2(last.Min.x + last.GetWidth() * 0.25f, last.GetCenter().y));
+        ctx->Yield(3);
+        capture(ctx, "34-drag-out-of-folder", ui::kBarWindow);
+        ctx->MouseUp(ImGuiMouseButton_Left);
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "CBNT" && s.items[2].uid == notepad);
+        IM_CHECK(s.items[1].children.size() == 1 && s.items[1].children[0].uid == explorer);
+        IM_CHECK(s.launched.empty() && s.status == "Moved Notepad to the bar");
+
+        // Or straight into another folder. Let go anywhere else and it
+        // stays where it was.
+        const int games = app::add_folder(s, "Games");
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "CBNTG");
+        if (s.open_folder != box) { ctx->ItemClick(bar_item(s.items[1]).c_str()); ctx->Yield(4); }
+        IM_CHECK(folder_window() != nullptr);
+        const ImRect bar_rect = shown(ui::kBarWindow)->Rect();
+        ctx->SetRef(folder_window()->ID);
+        ctx->MouseMove(child_ref(explorer).c_str());
+        ctx->MouseDown(ImGuiMouseButton_Left);
+        ctx->MouseMoveToPos(ImVec2(bar_rect.GetCenter().x, bar_rect.Min.y - 300.0f));
+        ctx->MouseUp(ImGuiMouseButton_Left);
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "CBNTG" && s.items[1].children.size() == 1);
+        if (s.open_folder != box) { ctx->ItemClick(bar_item(s.items[1]).c_str()); ctx->Yield(4); }
+        const ImRect games_cell = ctx->ItemInfo(bar_item(s.items[4]).c_str()).RectFull;
+        ctx->SetRef(folder_window()->ID);
+        ctx->MouseMove(child_ref(explorer).c_str());
+        ctx->MouseDown(ImGuiMouseButton_Left);
+        ctx->MouseMoveToPos(games_cell.GetCenter());
+        ctx->MouseUp(ImGuiMouseButton_Left);
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "CBNTG" && s.items[1].children.empty());
+        IM_CHECK(app::parent_folder(s, explorer) == games && s.launched.empty());
+        s.open_folder = 0;
+        ctx->Yield(4);
+    });
+
+    add("star_button_lists_favorite_folders", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        const ImGuiViewport* bar = ImGui::GetMainViewport();
+        const std::string windows = platform::shell::windows_directory();
+        const std::string star = std::string("//") + ui::kBarWindow + "/###Favorites";
+        const auto list = [] { return ImGui::GetCurrentContext()->NavWindow; };
+        app::add_favorite(s, windows, "Windows");
+        app::add_favorite(s, windows + "\\System32");
+        app::add_favorite(s, windows + "\\Fonts", "Fonts");
+        const int system = s.favorites[1].uid;
+        ctx->Yield(3);
+
+        // The star sits with the other two buttons at the end of the bar.
+        const ImGuiTestItemInfo button = ctx->ItemInfo(star.c_str());
+        IM_CHECK(button.ID != 0);
+        IM_CHECK(button.RectFull.Max.x <= ctx->ItemInfo((std::string("//") + ui::kBarWindow + "/###Add apps").c_str()).RectFull.Min.x);
+        IM_CHECK(button.RectFull.Min.x > ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull.Max.x);
+
+        // It opens a list beside the bar: a window of its own, above it.
+        ctx->ItemClick(star.c_str());
+        ctx->Yield(4);
+        IM_CHECK(s.favorites_open);
+        ImGuiWindow* window = list();
+        IM_CHECK(window != nullptr && (window->Flags & ImGuiWindowFlags_Popup) && window->Viewport != bar);
+        IM_CHECK(window->Pos.y + window->Size.y <= bar->Pos.y);
+        ctx->SetRef(window->ID);
+        for (const app::Favorite& favorite : s.favorites) IM_CHECK(ctx->ItemExists(("###favorite-" + std::to_string(favorite.uid)).c_str()));
+        ctx->Yield(8);
+        capture(ctx, "40-favorites", "//$FOCUSED");
+
+        // Choosing a folder opens it and puts the list away.
+        ctx->ItemClick(("###favorite-" + std::to_string(system)).c_str());
+        ctx->Yield(4);
+        IM_CHECK(s.launched.size() == 1 && s.launched[0].name == "System32" && s.launched[0].target == windows + "\\System32");
+        IM_CHECK(!s.launched[0].elevated && !s.favorites_open);
+
+        // Pressing the star again closes the list instead of reopening it.
+        ctx->ItemClick(star.c_str());
+        ctx->Yield(4);
+        IM_CHECK(s.favorites_open);
+        ctx->MouseMoveToPos(button.RectFull.GetCenter());
+        ctx->MouseClick(ImGuiMouseButton_Left);
+        ctx->Yield(4);
+        IM_CHECK(!s.favorites_open);
+
+        // Each entry's menu reorders and removes.
+        ctx->ItemClick(star.c_str());
+        ctx->Yield(4);
+        ctx->SetRef(list()->ID);
+        ctx->ItemClick(("###favorite-" + std::to_string(system)).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Move up");
+        ctx->Yield(3);
+        IM_CHECK(s.favorites[0].uid == system && s.favorites[1].name == "Windows");
+        IM_CHECK(s.favorites_open); // still open to carry on with
+        ctx->SetRef(list()->ID);
+        ctx->ItemClick(("###favorite-" + std::to_string(s.favorites[2].uid)).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Remove from favorites");
+        ctx->Yield(3);
+        IM_CHECK(s.favorites.size() == 2 && s.status == "Removed Fonts from favorites");
+        // "Add a folder" hands over to the system's folder dialog.
+        ctx->SetRef(list()->ID);
+        IM_CHECK(ctx->ItemExists("###Add a folder"));
+        ctx->ItemClick("###Add a folder");
+        ctx->Yield(3);
+        IM_CHECK(s.browse == app::Browse::None); // taken up by the platform layer
+        IM_CHECK(!s.favorites_open);
+        IM_CHECK_EQ(s.launched.size(), static_cast<size_t>(1));
+
+        // On a vertical bar the list opens to the side.
+        s.settings.edge = app::Edge::Left;
+        ctx->Yield(10);
+        ctx->ItemClick(star.c_str());
+        ctx->Yield(4);
+        IM_CHECK(s.favorites_open && list() != nullptr && list()->Pos.x >= bar->Pos.x + bar->Size.x);
+        s.favorites_open = false;
+        s.settings.edge = app::Edge::Bottom;
+        ctx->Yield(10);
+        IM_CHECK(!s.favorites_open);
+
+        // The button can be hidden, which gives its room back to the apps.
+        open_settings(ctx, "Behavior");
+        scroll_page(ctx, 1.0f);
+        ctx->ItemClick("**/###Favorite folders button");
+        ctx->Yield(3);
+        IM_CHECK(!s.settings.show_favorites);
+        IM_CHECK(!ctx->ItemExists(star.c_str()));
+        ctx->ItemClick("**/###Favorite folders button");
+        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists(star.c_str()));
     });
 
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {

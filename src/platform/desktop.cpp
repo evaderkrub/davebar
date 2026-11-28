@@ -173,6 +173,8 @@ struct Desktop {
 
     app::Settings saved_settings;
     std::vector<app::BarItem> saved_items;
+    std::vector<app::Favorite> saved_favorites;
+    void seed_favorites();
     Clock::time_point last_write{};
     bool startup_applied = false;
 
@@ -249,8 +251,16 @@ bool Desktop::init(int argc, char** argv) {
         std::vector<app::BarItem> items;
         if (read_file(base / kSettingsFile, text, error)) {
             first_run = false;
-            if (app::parse_config(text, state.settings, items, error)) app::set_items(state, std::move(items));
-            else state.error = error + " Defaults are in use; the file is rewritten when you change something.";
+            std::vector<app::Favorite> favorites;
+            if (app::parse_config(text, state.settings, items, favorites, error)) {
+                app::set_items(state, std::move(items));
+                app::set_favorites(state, std::move(favorites));
+                // A file from before favorites existed: start the list off
+                // the same way a new install does, once.
+                if (text.find("show_favorites=") == std::string::npos) seed_favorites();
+            } else {
+                state.error = error + " Defaults are in use; the file is rewritten when you change something.";
+            }
         }
         // The registry is the truth for this one: the user may have removed
         // the entry in Task Manager since the file was written.
@@ -258,6 +268,7 @@ bool Desktop::init(int argc, char** argv) {
     }
     if (first_run) {
         app::set_items(state, app::default_items(shell::windows_directory()));
+        if (!sandbox) seed_favorites();
         // Someone seeing the bar for the first time needs to know it can be changed.
         state.show_settings = !sandbox;
         state.status.clear();
@@ -265,6 +276,7 @@ bool Desktop::init(int argc, char** argv) {
     state.settings.theme = std::clamp(state.settings.theme, 0, ui::theme_count() - 1);
     saved_settings = state.settings;
     saved_items = state.items;
+    saved_favorites = state.favorites;
     startup_applied = state.settings.run_at_startup;
 
     state.dpi_scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
@@ -446,6 +458,11 @@ const std::string& Desktop::program_for(const std::string& target) {
     return found->second;
 }
 
+void Desktop::seed_favorites() {
+    for (const auto& [name, path] : shell::usual_folders()) app::add_favorite(state, path, name);
+    state.status.clear();
+}
+
 void Desktop::mark_running() {
     // Under test the list is whatever the test put there.
     if (sandbox) return;
@@ -501,7 +518,8 @@ void Desktop::serve() {
             static const SDL_DialogFileFilter icons[] = {{"Icons", "ico;exe;dll;lnk"}, {"All files", "*"}};
             { const std::lock_guard lock(inbox.mutex); inbox.purpose = purpose; }
             const bool icon = purpose == app::Browse::EditIcon;
-            SDL_ShowOpenFileDialog(files_chosen, &inbox, window, icon ? icons : apps, 2, nullptr, purpose == app::Browse::AddApps);
+            if (purpose == app::Browse::AddFavorite) SDL_ShowOpenFolderDialog(files_chosen, &inbox, window, nullptr, true);
+            else SDL_ShowOpenFileDialog(files_chosen, &inbox, window, icon ? icons : apps, 2, nullptr, purpose == app::Browse::AddApps);
         }
     }
 
@@ -548,23 +566,24 @@ void Desktop::persist(bool force) {
         ImGui::SaveIniSettingsToDisk(layout_path.c_str());
         io.WantSaveIniSettings = false;
     }
-    if (state.settings == saved_settings && state.items == saved_items && !force) return;
+    if (state.settings == saved_settings && state.items == saved_items && state.favorites == saved_favorites && !force) return;
     // Written soon after a change so a crash does not lose it, but not on
     // every frame of a slider drag.
     const auto now = Clock::now();
     if (!force && now - last_write < std::chrono::milliseconds(400)) return;
     last_write = now;
     std::string error;
-    if (!write_file(base / kSettingsFile, app::serialize_config(state.settings, state.items), error) && state.error.empty() && !force) state.error = error;
+    if (!write_file(base / kSettingsFile, app::serialize_config(state.settings, state.items, state.favorites), error) && state.error.empty() && !force) state.error = error;
     saved_settings = state.settings;
     saved_items = state.items;
+    saved_favorites = state.favorites;
 }
 
 bool Desktop::frame() {
     // An idle bar should cost nothing. After a stretch with no input and
     // nothing pending, block until something happens instead of redrawing an
     // unchanged strip sixty times a second.
-    const bool unsaved = !(state.settings == saved_settings && state.items == saved_items);
+    const bool unsaved = !(state.settings == saved_settings && state.items == saved_items && state.favorites == saved_favorites);
     const bool settled = idle_frames > 90 && !sandbox && !ui::icons::pending() && !state.picker.loading && !unsaved && dock_valid && dock_wanted == docked;
     SDL_Event event;
     if (settled && SDL_WaitEventTimeout(&event, 500)) { handle(event); idle_frames = 0; }

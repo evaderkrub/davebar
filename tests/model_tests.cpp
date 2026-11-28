@@ -461,6 +461,14 @@ static void folders() {
     CHECK(find_any(state, tools)->children.size() == 1 && find_any(state, other)->children.size() == 1);
     CHECK(move_to_folder(state, c, 0) && state.status == "Moved C to the bar");
     CHECK(order(state) == "AToolsCOther" && find_item(state, c) == 2);
+    // Dropped onto the bar by hand, it goes where it was dropped; a place
+    // past the end is the end.
+    CHECK(move_to_folder(state, c, tools) && move_to_folder(state, c, 0, 0));
+    CHECK(order(state) == "CAToolsOther");
+    CHECK(move_to_folder(state, b, 0, 99) && order(state) == "CAToolsOtherB");
+    move_item(state, 0, 2);
+    move_item(state, 4, 3);
+    CHECK(order(state) == "AToolsCBOther");
     CHECK(move_to_folder(state, c, tools) && move_to_folder(state, b, tools));
     move_child(state, tools, 0, 1);
     CHECK(find_any(state, tools)->children[0].name == "B");
@@ -556,6 +564,69 @@ static void folders() {
     CHECK(find_any(state, other)->children.size() == 1 && find_any(state, other)->children[0].name == "A");
 }
 
+static void favorite_folders() {
+    AppState state;
+    // A name left out is the folder's own; the same folder is not listed twice.
+    CHECK(add_favorite(state, "C:\\Users\\dave\\Projects"));
+    CHECK(state.favorites.size() == 1 && state.favorites[0].name == "Projects" && state.status == "Added Projects to favorites");
+    CHECK(add_favorite(state, "  D:\\Work\\Drawings\\  ", ""));
+    CHECK(state.favorites[1].name == "Drawings" && state.favorites[1].path == "D:\\Work\\Drawings\\");
+    CHECK(add_favorite(state, "E:\\", "Backup drive"));
+    CHECK(state.favorites[2].name == "Backup drive");
+    CHECK(add_favorite(state, "F:\\") && state.favorites[3].name == "F:\\");
+    CHECK(!add_favorite(state, "c:\\users\\DAVE\\projects\\"));
+    CHECK(state.status == "Projects is already a favorite");
+    CHECK(!add_favorite(state, "d:\\work\\drawings"));
+    CHECK(!add_favorite(state, "   "));
+    CHECK(state.favorites.size() == 4);
+    CHECK(state.favorites[0].uid != 0 && state.favorites[0].uid != state.favorites[1].uid);
+
+    // Opening one asks for its path to be opened; that is all a folder needs.
+    open_favorite(state, state.favorites[1].uid);
+    open_favorite(state, 9999);
+    CHECK(state.launches.size() == 1 && state.launches[0].target == "D:\\Work\\Drawings\\" && state.launches[0].name == "Drawings");
+    CHECK(!state.launches[0].switch_to && !state.launches[0].elevated && state.launches[0].arguments.empty());
+
+    move_favorite(state, 0, 2);
+    CHECK(state.favorites[0].name == "Drawings" && state.favorites[2].name == "Projects");
+    move_favorite(state, 2, 0);
+    move_favorite(state, 0, 9);
+    move_favorite(state, -1, 0);
+    CHECK(state.favorites[0].name == "Projects" && state.favorites[1].name == "Drawings");
+    remove_favorite(state, state.favorites[3].uid);
+    remove_favorite(state, 9999);
+    CHECK(state.favorites.size() == 3 && state.status == "Removed F:\\ from favorites");
+
+    // Folders picked in the dialog arrive already described.
+    accept_files(state, Browse::AddFavorite, {app_item("Music", "C:\\Users\\dave\\Music"), app_item("Projects", "C:\\Users\\dave\\Projects")});
+    CHECK(state.favorites.size() == 4 && state.favorites[3].name == "Music");
+    CHECK(state.items.empty()); // favorites are not bar items
+
+    // They are saved with everything else and come back the same.
+    Settings loaded;
+    std::vector<BarItem> items;
+    std::vector<Favorite> favorites;
+    std::string error;
+    state.settings.show_favorites = false;
+    const std::string text = serialize_config(state.settings, state.items, state.favorites);
+    CHECK(text.find("[favorite]\nname=Backup drive\npath=E:\\\n") != std::string::npos);
+    CHECK(parse_config(text, loaded, items, favorites, error));
+    CHECK(!loaded.show_favorites && favorites.size() == 4);
+    AppState reloaded;
+    set_favorites(reloaded, favorites);
+    for (size_t i = 0; i < 4; ++i) CHECK(reloaded.favorites[i].name == state.favorites[i].name && reloaded.favorites[i].path == state.favorites[i].path && reloaded.favorites[i].uid != 0);
+    // A hand-written entry: no name is fine, no path is dropped.
+    CHECK(parse_config("[favorite]\npath=C:\\Temp\\Logs\n[favorite]\nname=Nowhere\n[app]\nname=A\ntarget=a.exe\n", loaded, items, favorites, error));
+    CHECK(favorites.size() == 1 && favorites[0].name.empty() && items.size() == 1 && items[0].name == "A");
+    set_favorites(reloaded, favorites);
+    CHECK(reloaded.favorites[0].name == "Logs");
+    // The older two-list calls still work and simply leave favorites alone.
+    CHECK(parse_config(text, loaded, items, error));
+    CHECK(serialize_config(Settings{}, {}).find("[favorite]") == std::string::npos);
+    CHECK(Settings{}.show_favorites);
+    CHECK(!parse_config("show_favorites=yes please\n", loaded, items, error));
+}
+
 static void filtering() {
     CHECK(matches_filter("Visual Studio Code", ""));
     CHECK(matches_filter("Visual Studio Code", "studio"));
@@ -609,6 +680,7 @@ int main() {
     files_from_dialogs_and_drops();
     running_apps_are_matched();
     folders();
+    favorite_folders();
     filtering();
     commands_and_defaults();
     std::printf(failures ? "model tests: %d failure(s)\n" : "model tests: all passed\n", failures);

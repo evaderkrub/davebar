@@ -89,7 +89,9 @@ bool parse_color(std::string_view text, int& color) {
 
 }
 
-std::string serialize_config(const Settings& s, const std::vector<BarItem>& items) {
+std::string serialize_config(const Settings& s, const std::vector<BarItem>& items) { return serialize_config(s, items, {}); }
+
+std::string serialize_config(const Settings& s, const std::vector<BarItem>& items, const std::vector<Favorite>& favorites) {
     std::string out;
     out += "theme=" + std::to_string(s.theme) + "\n";
     // Stored as a whole percentage so the file round-trips exactly.
@@ -110,6 +112,7 @@ std::string serialize_config(const Settings& s, const std::vector<BarItem>& item
     out += std::string("reserve_space=") + flag(s.reserve_space) + "\n";
     out += std::string("run_at_startup=") + flag(s.run_at_startup) + "\n";
     out += std::string("show_running=") + flag(s.show_running) + "\n";
+    out += std::string("show_favorites=") + flag(s.show_favorites) + "\n";
     const auto write_app = [&](const BarItem& item, const char* section) {
         out += std::string("\n") + section + "\n";
         out += "name=" + item.name + "\n";
@@ -131,10 +134,22 @@ std::string serialize_config(const Settings& s, const std::vector<BarItem>& item
             break;
         }
     }
+    for (const Favorite& favorite : favorites) {
+        out += "\n[favorite]\n";
+        out += "name=" + favorite.name + "\n";
+        out += "path=" + favorite.path + "\n";
+    }
     return out;
 }
 
 bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem>& items, std::string& error) {
+    std::vector<Favorite> ignored;
+    return parse_config(text, settings, items, ignored, error);
+}
+
+bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem>& items, std::vector<Favorite>& favorites, std::string& error) {
+    std::vector<Favorite> starred;
+    Favorite* favorite = nullptr;
     Settings parsed = settings;
     std::vector<BarItem> list;
     BarItem* current = nullptr;
@@ -152,8 +167,10 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
         };
         if (line.front() == '[') {
             current = nullptr;
+            favorite = nullptr;
             in_unknown_section = false;
             if (line == "[app]") { list.emplace_back(); current = &list.back(); }
+            else if (line == "[favorite]") { starred.emplace_back(); favorite = &starred.back(); }
             else if (line == "[separator]") { list.emplace_back(); list.back().kind = BarItem::Kind::Separator; }
             else if (line == "[folder]") { list.emplace_back(); list.back().kind = BarItem::Kind::Folder; current = &list.back(); }
             else if (line == "[folder.app]") {
@@ -179,7 +196,12 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
             else if (key == "icon") current->icon = value;
             continue;
         }
-        if (!list.empty()) continue; // keys after a [separator] belong to nothing
+        if (favorite) {
+            if (key == "name") favorite->name = value;
+            else if (key == "path") favorite->path = value;
+            continue;
+        }
+        if (!list.empty() || !starred.empty()) continue; // keys after a [separator] belong to nothing
         int number = 0;
         if (key == "theme") {
             if (!parse_int(value, parsed.theme) || parsed.theme < 0) return fail("theme must be a non-negative whole number.");
@@ -226,12 +248,18 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
             if (!parse_bool(value, parsed.reserve_space)) return fail("reserve_space must be 0 or 1.");
         } else if (key == "run_at_startup") {
             if (!parse_bool(value, parsed.run_at_startup)) return fail("run_at_startup must be 0 or 1.");
+        } else if (key == "show_favorites") {
+            if (!parse_bool(value, parsed.show_favorites)) return fail("show_favorites must be 0 or 1.");
         } else if (key == "show_running") {
             if (!parse_bool(value, parsed.show_running)) return fail("show_running must be 0 or 1.");
         }
     }
+    // A favorite with no path opens nothing; it can only have come from a
+    // damaged or hand-edited file.
+    std::erase_if(starred, [](const Favorite& entry) { return entry.path.empty(); });
     settings = parsed;
     items = std::move(list);
+    favorites = std::move(starred);
     return true;
 }
 
@@ -400,7 +428,7 @@ void remove_uid(AppState& state, int uid) {
     }
 }
 
-bool move_to_folder(AppState& state, int uid, int folder_uid) {
+bool move_to_folder(AppState& state, int uid, int folder_uid, int bar_index) {
     const BarItem* moving = find_any(state, uid);
     if (!moving || moving->kind != BarItem::Kind::App || uid == folder_uid) return false;
     const int from_folder = parent_folder(state, uid);
@@ -422,7 +450,10 @@ bool move_to_folder(AppState& state, int uid, int folder_uid) {
     }
     if (folder_uid == 0) {
         state.status = "Moved " + item.name + " to the bar";
-        state.items.insert(state.items.begin() + folder_index + 1, std::move(item));
+        // Leaving a folder takes nothing off the bar, so an index asked for
+        // before the move still means the same place.
+        const int at = bar_index >= 0 ? std::min(bar_index, static_cast<int>(state.items.size())) : folder_index + 1;
+        state.items.insert(state.items.begin() + at, std::move(item));
     } else {
         BarItem& target = *find_any(state, folder_uid);
         state.status = "Moved " + item.name + " to " + target.name;
@@ -445,7 +476,7 @@ void apply_moves(AppState& state) {
     const std::vector<AppState::Move> moves = std::move(state.moves);
     state.moves.clear();
     for (const AppState::Move& move : moves) {
-        if (move.folder != kNewFolder) { move_to_folder(state, move.uid, move.folder); continue; }
+        if (move.folder != kNewFolder) { move_to_folder(state, move.uid, move.folder, move.index); continue; }
         // A new folder takes the place of the app that started it, so the
         // icon the user was pointing at turns into the folder holding it.
         const int index = find_item(state, move.uid);
@@ -542,6 +573,72 @@ void record_launch(AppState& state, const LaunchRequest& request) {
     state.status = "Opened " + request.name;
 }
 
+namespace {
+
+// "C:\Users\dave\Projects\" -> "Projects"; a bare drive keeps its letter.
+std::string folder_name(std::string_view path) {
+    const std::string_view whole = path;
+    while (path.size() > 1 && (path.back() == '\\' || path.back() == '/')) path.remove_suffix(1);
+    if (path.size() == 2 && path[1] == ':') return std::string(whole); // a drive is named by its root
+    const size_t slash = path.find_last_of("\\/");
+    const std::string_view last = slash == std::string_view::npos ? path : path.substr(slash + 1);
+    return std::string(last.empty() ? path : last);
+}
+
+std::string_view without_trailing_slash(std::string_view path) {
+    while (path.size() > 3 && (path.back() == '\\' || path.back() == '/')) path.remove_suffix(1);
+    return path;
+}
+
+}
+
+void set_favorites(AppState& state, std::vector<Favorite> favorites) {
+    state.favorites = std::move(favorites);
+    for (Favorite& favorite : state.favorites) {
+        favorite.uid = state.next_uid++;
+        if (favorite.name.empty()) favorite.name = folder_name(favorite.path);
+    }
+}
+
+bool add_favorite(AppState& state, std::string path, std::string name) {
+    path = trim(path);
+    name = trim(name);
+    if (path.empty()) return false;
+    for (const Favorite& existing : state.favorites) {
+        // The same folder written with and without its final slash is one folder.
+        if (!equals_ignore_case(without_trailing_slash(existing.path), without_trailing_slash(path))) continue;
+        state.status = existing.name + " is already a favorite";
+        return false;
+    }
+    Favorite favorite;
+    favorite.name = name.empty() ? folder_name(path) : std::move(name);
+    favorite.path = std::move(path);
+    favorite.uid = state.next_uid++;
+    state.status = "Added " + favorite.name + " to favorites";
+    state.favorites.push_back(std::move(favorite));
+    return true;
+}
+
+void remove_favorite(AppState& state, int uid) {
+    const auto found = std::find_if(state.favorites.begin(), state.favorites.end(), [&](const Favorite& favorite) { return favorite.uid == uid; });
+    if (found == state.favorites.end()) return;
+    state.status = "Removed " + found->name + " from favorites";
+    state.favorites.erase(found);
+}
+
+void move_favorite(AppState& state, int from, int to) {
+    const int size = static_cast<int>(state.favorites.size());
+    if (from < 0 || from >= size || to < 0 || to >= size || from == to) return;
+    const auto begin = state.favorites.begin();
+    if (from < to) std::rotate(begin + from, begin + from + 1, begin + to + 1);
+    else std::rotate(begin + to, begin + from, begin + from + 1);
+}
+
+void open_favorite(AppState& state, int uid) {
+    for (const Favorite& favorite : state.favorites)
+        if (favorite.uid == uid) state.launches.push_back({favorite.name, favorite.path, {}, {}, false, false});
+}
+
 void request_picker(AppState& state, int folder_uid) {
     const BarItem* folder = find_any(state, folder_uid);
     state.picker.folder_uid = folder && folder->kind == BarItem::Kind::Folder ? folder_uid : 0;
@@ -619,6 +716,9 @@ void accept_files(AppState& state, Browse purpose, const std::vector<BarItem>& f
     }
     case Browse::EditIcon:
         state.editor.draft.icon = files.front().icon_source();
+        break;
+    case Browse::AddFavorite:
+        for (const BarItem& file : files) add_favorite(state, file.target, file.name);
         break;
     }
 }
