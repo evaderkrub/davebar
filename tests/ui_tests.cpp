@@ -348,6 +348,7 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(line.ID != 0);
         IM_CHECK(line.RectFull.Min.x > ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x);
         IM_CHECK(line.RectFull.Max.x < ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull.Max.x);
+        capture(ctx, "21-bar-separator", ui::kBarWindow);
 
         ctx->SetRef(ui::kSettingsWindow);
         ctx->ItemClick(("**/###edit-" + std::to_string(s.items[3].uid)).c_str());

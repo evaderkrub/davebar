@@ -187,10 +187,12 @@ void draw_bar(app::AppState& s) {
         if (item.kind == app::BarItem::Kind::Separator) {
             std::snprintf(id, sizeof(id), "separator-%d", item.uid);
             ImGui::InvisibleButton(id, size);
-            const float inset = cell_cross * 0.2f;
+            const float inset = cell_cross * 0.12f;
             const ImVec2 a = at(std::round(along + extent * 0.5f), cross_start + inset);
             const ImVec2 b = at(std::round(along + extent * 0.5f), cross_start + cell_cross - inset);
-            draw->AddLine(a, b, ImGui::IsItemHovered() ? p.borderHovered : p.border, std::max(1.0f, std::round(s.dpi_scale)));
+            // Drawn in a text color, two pixels wide: in the border color it
+            // vanished against the bar and adding one looked like nothing happened.
+            draw->AddLine(a, b, ImGui::IsItemHovered() ? p.textMuted : p.textFaint, std::max(2.0f, std::round(2.0f * s.dpi_scale)));
             std::snprintf(id, sizeof(id), "separator-menu-%d", item.uid);
             if (ImGui::BeginPopupContextItem(id)) {
                 if (menu_item(ICON_MD_DELETE, "Remove separator")) remove = i;
