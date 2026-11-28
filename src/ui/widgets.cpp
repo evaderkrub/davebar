@@ -196,6 +196,41 @@ std::string ellipsized(const std::string& text, float width) {
     return dots;
 }
 
+std::vector<std::string> wrapped(const std::string& text, float width, int max_lines) {
+    std::vector<std::string> lines;
+    size_t at = 0;
+    while (at < text.size() && static_cast<int>(lines.size()) < max_lines) {
+        while (at < text.size() && text[at] == ' ') ++at;
+        if (at >= text.size()) break;
+        // The last line takes everything that is left and is cut to fit.
+        if (static_cast<int>(lines.size()) + 1 == max_lines) {
+            lines.push_back(ellipsized(text.substr(at), width));
+            break;
+        }
+        // Otherwise take as many whole words as fit.
+        size_t end = at, fit = at;
+        while (end < text.size()) {
+            size_t word = text.find(' ', end);
+            if (word == std::string::npos) word = text.size();
+            if (ImGui::CalcTextSize(text.c_str() + at, text.c_str() + word).x > width) break;
+            fit = word;
+            end = word;
+            while (end < text.size() && text[end] == ' ') ++end;
+        }
+        if (fit == at) {
+            // Not even the first word fits: it gets the line to itself, cut.
+            size_t word = text.find(' ', at);
+            if (word == std::string::npos) word = text.size();
+            lines.push_back(ellipsized(text.substr(at, word - at), width));
+            at = word;
+        } else {
+            lines.push_back(text.substr(at, fit - at));
+            at = fit;
+        }
+    }
+    return lines;
+}
+
 void draw_app_icon(ImDrawList* draw, const std::string& source, ImVec2 top_left, float size, ImU32 tint) {
     const float pixels = std::round(size);
     const ImVec2 at(std::round(top_left.x), std::round(top_left.y));

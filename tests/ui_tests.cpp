@@ -6,6 +6,7 @@
 #include "platform/shell.h"
 #include "ui/icons.h"
 #include "ui/theme.h"
+#include "ui/widgets.h"
 #include "ui/workspace.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -528,10 +529,28 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         app::AppState& s = state(ctx);
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
         const float plain = viewport->Size.y;
+        const ImRect first_plain = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull;
+        const ImRect last_plain = ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull;
         open_settings(ctx, "Appearance");
         ctx->ItemClick("**/###Show names");
         ctx->Yield(8);
         IM_CHECK(s.settings.show_labels);
+        // Names go under the icons and wrap there. They do not widen the
+        // cells or push the icons apart: every icon is where it was.
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x, first_plain.Min.x));
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetWidth(), first_plain.GetWidth()));
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull.Max.x, last_plain.Max.x));
+        // Wrapping: whole words per line, two lines at most, the rest cut.
+        const float narrow = ImGui::CalcTextSize("Command").x + 2.0f;
+        const std::vector<std::string> two = ui::wrapped("Command Prompt", narrow, 2);
+        IM_CHECK(two.size() == 2 && two[0] == "Command" && two[1] == "Prompt");
+        const std::vector<std::string> cut = ui::wrapped("Command Prompt For Developers", narrow, 2);
+        IM_CHECK(cut.size() == 2 && cut[0] == "Command" && cut[1].find("\xE2\x80\xA6") != std::string::npos);
+        IM_CHECK(ImGui::CalcTextSize(cut[1].c_str()).x <= narrow);
+        const std::vector<std::string> one_line = ui::wrapped("Notepad", 500.0f, 2);
+        IM_CHECK(one_line.size() == 1 && one_line[0] == "Notepad");
+        const std::vector<std::string> long_word = ui::wrapped("Supercalifragilistic App", narrow, 2);
+        IM_CHECK(long_word.size() == 2 && ImGui::CalcTextSize(long_word[0].c_str()).x <= narrow && long_word[1] == "App");
         IM_CHECK(viewport->Size.y > plain + 8.0f);
         IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
         const float small = viewport->Size.y;
@@ -555,6 +574,9 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         ctx->Yield(8);
         IM_CHECK_EQ(s.settings.label_size, 26);
         IM_CHECK(viewport->Size.y > small + 12.0f);
+        // Bigger names still leave every icon where it was.
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x, first_plain.Min.x));
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull.Max.x, last_plain.Max.x));
         IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
         capture(ctx, "17-bar-names-large", ui::kBarWindow);
         const float large = viewport->Size.y;

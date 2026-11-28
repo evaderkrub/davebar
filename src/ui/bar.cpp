@@ -14,6 +14,7 @@
 namespace dbar::ui {
 namespace {
 
+constexpr int kLabelLines = 2; // a name wraps once, then is cut
 float scroll = 0.0f;   // pixels scrolled along the bar when the apps overflow it
 int dragged_uid = 0;   // app that has been moved during the current press
 
@@ -81,7 +82,10 @@ void draw_bar(app::AppState& s) {
     ImGui::PushFont(fonts().regular, label_base);
     const float label_line = ImGui::GetFontSize();
     ImGui::PopFont();
-    const app::BarMetrics m = app::bar_metrics(s.settings, s.dpi_scale, label_line * 1.3f, label_line * 7.2f);
+    // Room for two lines of name under every icon, whether or not a given name
+    // needs both, so the bar's thickness does not depend on what is pinned.
+    const float label_step = std::round(label_line * 1.12f);
+    const app::BarMetrics m = app::bar_metrics(s.settings, s.dpi_scale, label_step * static_cast<float>(kLabelLines) + label_line * 0.15f);
     s.bar_thickness = m.thickness;
 
     ImGui::SetNextWindowPos(viewport->Pos);
@@ -193,10 +197,16 @@ void draw_bar(app::AppState& s) {
         draw_app_icon(draw, item.icon_source(), icon_at, static_cast<float>(m.icon));
         if (s.settings.show_labels) {
             ImGui::PushFont(fonts().regular, label_base);
-            const std::string label = ellipsized(item.name, size.x - 4.0f);
-            const ImVec2 extent_px = ImGui::CalcTextSize(label.c_str());
-            draw->AddText(ImVec2(std::round(min.x + (size.x - extent_px.x) * 0.5f), icon_at.y + static_cast<float>(m.icon) + label_line * 0.1f),
-                          label_color(s.settings), label.c_str());
+            // The name wraps within its own icon's width. It may lean into
+            // the gap on either side, which is empty anyway, but it never
+            // pushes the neighbouring icons apart.
+            const float room = size.x + (vertical ? 0.0f : static_cast<float>(m.gap));
+            float y = icon_at.y + static_cast<float>(m.icon) + label_line * 0.1f;
+            for (const std::string& line : wrapped(item.name, room, kLabelLines)) {
+                const float line_width = ImGui::CalcTextSize(line.c_str()).x;
+                draw->AddText(ImVec2(std::round(min.x + (size.x - line_width) * 0.5f), std::round(y)), label_color(s.settings), line.c_str());
+                y += label_step;
+            }
             ImGui::PopFont();
         }
 

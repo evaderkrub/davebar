@@ -109,9 +109,11 @@ struct BarMetrics {
     int separator = 0;             // length a separator takes along the bar
     int thickness = 0;             // the bar's short side
 };
-// `label_height` and `label_width` are in pixels and only used when labels
-// are shown; the caller measures them from its font.
-BarMetrics bar_metrics(const Settings& settings, float dpi_scale, float label_height, float label_width);
+// `label_height` is the room in pixels kept under each icon for its name,
+// used only when names are shown; the caller measures it from its font. Names
+// never widen a cell or spread the icons apart: a name that is too long for
+// its icon wraps onto a second line instead.
+BarMetrics bar_metrics(const Settings& settings, float dpi_scale, float label_height);
 // Extent of one item along the bar.
 int item_extent(const BarMetrics& metrics, const BarItem& item);
 // Extent of all items laid end to end, gaps included.

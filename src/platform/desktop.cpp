@@ -253,7 +253,7 @@ bool Desktop::init(int argc, char** argv) {
 
     state.dpi_scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (state.dpi_scale <= 0) state.dpi_scale = 1;
-    const app::BarMetrics metrics = app::bar_metrics(state.settings, state.dpi_scale, 0.0f, 0.0f);
+    const app::BarMetrics metrics = app::bar_metrics(state.settings, state.dpi_scale, 0.0f);
     state.bar_thickness = metrics.thickness;
     // Utility: the bar must not put a button of its own on the Windows taskbar.
     window = SDL_CreateWindow(APP_DISPLAY_NAME, 800, metrics.thickness, SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);

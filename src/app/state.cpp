@@ -190,7 +190,7 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
     return true;
 }
 
-BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_height, float label_width) {
+BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_height) {
     const float dpi = std::isfinite(dpi_scale) && dpi_scale > 0.0f ? dpi_scale : 1.0f;
     const auto px = [&](float value) { return static_cast<int>(std::lround(value * dpi)); };
     BarMetrics m;
@@ -200,10 +200,7 @@ BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_height, f
     // pixels, or small icons would have nothing to show hover with.
     m.pad = std::max(px(4.0f), static_cast<int>(std::lround(static_cast<float>(m.icon) * 0.16f)));
     m.cell_w = m.cell_h = m.icon + 2 * m.pad;
-    if (s.show_labels) {
-        m.cell_h += static_cast<int>(std::lround(std::max(0.0f, label_height)));
-        m.cell_w = std::max(m.cell_w, static_cast<int>(std::lround(std::max(0.0f, label_width))));
-    }
+    if (s.show_labels) m.cell_h += static_cast<int>(std::lround(std::max(0.0f, label_height)));
     m.gap = px(static_cast<float>(std::clamp(s.spacing, 0, kMaxSpacing)));
     m.margin = std::max(2, px(4.0f));
     m.separator = std::max(3, px(9.0f));

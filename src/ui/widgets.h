@@ -2,6 +2,7 @@
 #pragma once
 #include "imgui.h"
 #include <string>
+#include <vector>
 
 namespace dbar::ui {
 
@@ -46,6 +47,11 @@ void end_card();
 
 // Text cut to `width` with a trailing ellipsis.
 std::string ellipsized(const std::string& text, float width);
+
+// Text broken at spaces into at most `max_lines` lines no wider than `width`.
+// Whatever does not fit ends the last line with an ellipsis, as does a single
+// word too long for a line.
+std::vector<std::string> wrapped(const std::string& text, float width, int max_lines);
 
 // Draws an app icon, or a generic glyph when the source has none.
 void draw_app_icon(ImDrawList* draw, const std::string& source, ImVec2 top_left, float size, ImU32 tint = IM_COL32_WHITE);

@@ -180,8 +180,8 @@ void appearance_page(app::AppState& s) {
         ImGui::SliderInt("###Spacing", &s.settings.spacing, 0, app::kMaxSpacing, "%d px", ImGuiSliderFlags_AlwaysClamp);
         end_row();
     }
-    toggle_row("Show names", "Print each app's name under its icon.", &s.settings.show_labels);
-    if (begin_row("Name size", "How tall the names are. Long names are shortened to fit under the icon.", em(15.0f))) {
+    toggle_row("Show names", "Print each app's name under its icon. Long names wrap onto a second line; the icons stay where they are.", &s.settings.show_labels);
+    if (begin_row("Name size", "How tall the letters are.", em(15.0f))) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::SliderInt("###Name size", &s.settings.label_size, app::kMinLabelSize, app::kMaxLabelSize, "%d px", ImGuiSliderFlags_AlwaysClamp);
         end_row();
