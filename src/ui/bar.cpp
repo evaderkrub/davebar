@@ -14,7 +14,6 @@
 namespace dbar::ui {
 namespace {
 
-constexpr int kLabelLines = 2; // a name wraps once, then is cut
 float scroll = 0.0f;   // pixels scrolled along the bar when the apps overflow it
 int dragged_uid = 0;   // app that has been moved during the current press
 
@@ -82,10 +81,8 @@ void draw_bar(app::AppState& s) {
     ImGui::PushFont(fonts().regular, label_base);
     const float label_line = ImGui::GetFontSize();
     ImGui::PopFont();
-    // Room for two lines of name under every icon, whether or not a given name
-    // needs both, so the bar's thickness does not depend on what is pinned.
     const float label_step = std::round(label_line * 1.12f);
-    const app::BarMetrics m = app::bar_metrics(s.settings, s.dpi_scale, label_step * static_cast<float>(kLabelLines) + label_line * 0.15f);
+    const app::BarMetrics m = app::bar_metrics(s.settings, s.dpi_scale, label_step);
     s.bar_thickness = m.thickness;
 
     ImGui::SetNextWindowPos(viewport->Pos);
@@ -127,10 +124,28 @@ void draw_bar(app::AppState& s) {
     const float button_gap = static_cast<float>(std::max(2, m.gap / 2));
     const float margin = static_cast<float>(m.margin);
     const float trail = margin + button * 2.0f + button_gap + margin * 2.0f;
-    const float cell_extent = static_cast<float>(vertical ? m.cell_h : m.cell_w);
-    const float cell_cross = static_cast<float>(vertical ? m.cell_w : m.cell_h);
+    const float cell_extent = static_cast<float>(m.cell_along);
+    const float cell_cross = static_cast<float>(m.cell_cross);
     const float cross_start = std::round((cross - cell_cross) * 0.5f);
-    const float content = static_cast<float>(app::content_extent(m, s.items));
+
+    // Names are wrapped before anything is placed: on a vertical bar an
+    // item is as long as its own name needs, so the layout depends on them.
+    // A name gets its cell's width (on a vertical bar, the bar's), never more.
+    const int count = static_cast<int>(s.items.size());
+    std::vector<std::vector<std::string>> names(static_cast<size_t>(count));
+    std::vector<int> name_lines(static_cast<size_t>(count), 0);
+    if (m.labels) {
+        const float room = vertical ? cross - 2.0f : cell_extent;
+        ImGui::PushFont(fonts().regular, label_base);
+        for (int i = 0; i < count; ++i) {
+            const app::BarItem& item = s.items[static_cast<size_t>(i)];
+            if (item.kind != app::BarItem::Kind::App) continue;
+            names[static_cast<size_t>(i)] = wrapped(item.name, room, app::kMaxLabelLines);
+            name_lines[static_cast<size_t>(i)] = static_cast<int>(names[static_cast<size_t>(i)].size());
+        }
+        ImGui::PopFont();
+    }
+    const float content = static_cast<float>(app::content_extent(m, s.items, name_lines));
     const float available = std::max(0.0f, length - margin - trail);
     const float max_scroll = std::max(0.0f, content - available);
 
@@ -144,13 +159,13 @@ void draw_bar(app::AppState& s) {
     const float start = static_cast<float>(app::content_start(s.settings.align, static_cast<int>(length), m.margin, static_cast<int>(trail), static_cast<int>(content))) - scroll;
 
     // Positions first: dragging needs to know where every neighbour is.
-    const int count = static_cast<int>(s.items.size());
+    // Cells sit edge to edge; the spacing is inside them, around the icon.
     std::vector<float> starts(static_cast<size_t>(count)), extents(static_cast<size_t>(count));
     float cursor = start;
     for (int i = 0; i < count; ++i) {
         starts[static_cast<size_t>(i)] = cursor;
-        extents[static_cast<size_t>(i)] = static_cast<float>(app::item_extent(m, s.items[static_cast<size_t>(i)]));
-        cursor += extents[static_cast<size_t>(i)] + static_cast<float>(m.gap);
+        extents[static_cast<size_t>(i)] = static_cast<float>(app::item_extent(m, s.items[static_cast<size_t>(i)], name_lines[static_cast<size_t>(i)]));
+        cursor += extents[static_cast<size_t>(i)];
     }
 
     int move_from = -1, move_to = -1, remove = -1, edit = -1;
@@ -193,16 +208,12 @@ void draw_bar(app::AppState& s) {
         if (dragging) draw->AddRectFilled(min, max, p.accentFill, static_cast<float>(m.pad) * 1.2f);
         else if (hovered || active) draw->AddRectFilled(min, max, active ? p.surfaceActive : p.surfaceHovered, static_cast<float>(m.pad) * 1.2f);
 
-        const ImVec2 icon_at(min.x + std::round((size.x - static_cast<float>(m.icon)) * 0.5f), min.y + static_cast<float>(m.pad));
+        const ImVec2 icon_at = at(along + static_cast<float>(m.gap / 2), cross_start + static_cast<float>(m.pad));
         draw_app_icon(draw, item.icon_source(), icon_at, static_cast<float>(m.icon));
-        if (s.settings.show_labels) {
+        if (m.labels) {
             ImGui::PushFont(fonts().regular, label_base);
-            // The name wraps within its own icon's width. It may lean into
-            // the gap on either side, which is empty anyway, but it never
-            // pushes the neighbouring icons apart.
-            const float room = size.x + (vertical ? 0.0f : static_cast<float>(m.gap));
             float y = icon_at.y + static_cast<float>(m.icon) + label_line * 0.1f;
-            for (const std::string& line : wrapped(item.name, room, kLabelLines)) {
+            for (const std::string& line : names[static_cast<size_t>(i)]) {
                 const float line_width = ImGui::CalcTextSize(line.c_str()).x;
                 draw->AddText(ImVec2(std::round(min.x + (size.x - line_width) * 0.5f), std::round(y)), label_color(s.settings), line.c_str());
                 y += label_step;

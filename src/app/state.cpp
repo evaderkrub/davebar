@@ -190,33 +190,39 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
     return true;
 }
 
-BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_height) {
+BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_step) {
     const float dpi = std::isfinite(dpi_scale) && dpi_scale > 0.0f ? dpi_scale : 1.0f;
     const auto px = [&](float value) { return static_cast<int>(std::lround(value * dpi)); };
     BarMetrics m;
     m.vertical = is_vertical(s.edge);
+    m.labels = s.show_labels;
     m.icon = std::max(1, px(static_cast<float>(clamp_icon_size(s.icon_size))));
     // The highlight grows with the icon but never gets thinner than a few
     // pixels, or small icons would have nothing to show hover with.
     m.pad = std::max(px(4.0f), static_cast<int>(std::lround(static_cast<float>(m.icon) * 0.16f)));
-    m.cell_w = m.cell_h = m.icon + 2 * m.pad;
-    if (s.show_labels) m.cell_h += static_cast<int>(std::lround(std::max(0.0f, label_height)));
     m.gap = px(static_cast<float>(std::clamp(s.spacing, 0, kMaxSpacing)));
+    m.cell_along = m.icon + m.gap;
+    m.cell_cross = m.icon + 2 * m.pad;
+    if (m.labels) {
+        m.label_step = static_cast<int>(std::lround(std::max(0.0f, label_step)));
+        m.label_tail = static_cast<int>(std::lround(static_cast<float>(m.label_step) * 0.2f));
+        if (!m.vertical) m.cell_cross += kMaxLabelLines * m.label_step + m.label_tail;
+    }
     m.margin = std::max(2, px(4.0f));
     m.separator = std::max(3, px(9.0f));
-    m.thickness = (m.vertical ? m.cell_w : m.cell_h) + 2 * m.margin;
+    m.thickness = m.cell_cross + 2 * m.margin;
     return m;
 }
 
-int item_extent(const BarMetrics& m, const BarItem& item) {
+int item_extent(const BarMetrics& m, const BarItem& item, int label_lines) {
     if (item.kind == BarItem::Kind::Separator) return m.separator;
-    return m.vertical ? m.cell_h : m.cell_w;
+    if (!m.labels || !m.vertical || label_lines <= 0) return m.cell_along;
+    return m.cell_along + std::min(label_lines, kMaxLabelLines) * m.label_step + m.label_tail;
 }
 
-int content_extent(const BarMetrics& m, const std::vector<BarItem>& items) {
+int content_extent(const BarMetrics& m, const std::vector<BarItem>& items, const std::vector<int>& label_lines) {
     int total = 0;
-    for (const BarItem& item : items) total += item_extent(m, item);
-    if (items.size() > 1) total += m.gap * static_cast<int>(items.size() - 1);
+    for (size_t i = 0; i < items.size(); ++i) total += item_extent(m, items[i], i < label_lines.size() ? label_lines[i] : 0);
     return total;
 }
 

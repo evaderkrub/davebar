@@ -37,6 +37,8 @@ constexpr int kDefaultLabelSize = 13;
 // "Use the theme's text color": always the most readable choice against the
 // bar, and it follows a switch between dark and light themes.
 constexpr int kLabelColorAuto = -1;
+// A name wraps once under its icon, then is cut.
+constexpr int kMaxLabelLines = 2;
 
 int clamp_icon_size(int size);
 int step_icon_size(int size, int direction);
@@ -59,7 +61,7 @@ struct Settings {
     int theme = 0;
     float ui_scale = 1.0f;
     int icon_size = kDefaultIconSize;
-    int spacing = 6;               // gap between neighbouring icons, same units as icon_size
+    int spacing = 12;              // distance between neighbouring icons, same units as icon_size; 0 = touching
     bool show_labels = false;
     int label_size = kDefaultLabelSize;
     int label_color = kLabelColorAuto; // kLabelColorAuto or 0xRRGGBB
@@ -101,23 +103,38 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
 // from this and the drawing code lays out with it, so the two cannot disagree.
 struct BarMetrics {
     bool vertical = false;
+    bool labels = false;           // names are shown
     int icon = 0;                  // icon edge in pixels
-    int pad = 0;                   // hover highlight around the icon
-    int cell_w = 0, cell_h = 0;    // one app's clickable cell
-    int gap = 0;                   // between neighbouring cells
+    int pad = 0;                   // room for the hover highlight across the bar
+    // The spacing setting, exactly: the distance from one icon to the next.
+    // Each cell takes half of it on either side of its icon, so cells tile
+    // with no dead strip between them and a spacing of zero makes the icons
+    // touch.
+    int gap = 0;
+    int cell_along = 0;            // one app's cell along the bar, names aside
+    int cell_cross = 0;            // and across it
+    int label_step = 0;            // height of one line of name
+    int label_tail = 0;            // breathing room under the last line
     int margin = 0;                // between the cells and the bar's edges
     int separator = 0;             // length a separator takes along the bar
     int thickness = 0;             // the bar's short side
 };
-// `label_height` is the room in pixels kept under each icon for its name,
-// used only when names are shown; the caller measures it from its font. Names
-// never widen a cell or spread the icons apart: a name that is too long for
-// its icon wraps onto a second line instead.
-BarMetrics bar_metrics(const Settings& settings, float dpi_scale, float label_height);
-// Extent of one item along the bar.
-int item_extent(const BarMetrics& metrics, const BarItem& item);
-// Extent of all items laid end to end, gaps included.
-int content_extent(const BarMetrics& metrics, const std::vector<BarItem>& items);
+// `label_step` is the height in pixels of one line of name, measured by the
+// caller from its font and used only when names are shown. Names never widen
+// a cell or spread the icons apart: a name too long for its icon wraps.
+//
+// Where the names go depends on the bar's direction. Across a horizontal bar
+// every cell keeps room for the most lines a name may take, so the bar's
+// thickness does not depend on what is pinned. Along a vertical bar each cell
+// is only as long as its own name needs, so a one-line name leaves no hole
+// before the next icon.
+BarMetrics bar_metrics(const Settings& settings, float dpi_scale, float label_step);
+// Extent of one item along the bar. `label_lines` is how many lines its name
+// takes; it only matters on a vertical bar with names shown.
+int item_extent(const BarMetrics& metrics, const BarItem& item, int label_lines);
+// Extent of all items laid end to end. `label_lines` holds one count per
+// item; missing entries count as zero.
+int content_extent(const BarMetrics& metrics, const std::vector<BarItem>& items, const std::vector<int>& label_lines);
 // Offset along the bar at which the first item starts. `lead` and `trail` are
 // the parts of the bar the items must stay out of (edge margin, the buttons at
 // the end). Center means centered on the whole bar, as on screen, pulled in

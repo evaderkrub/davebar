@@ -195,15 +195,25 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         ctx->ItemInputValue("**/###Icon size", 9999);
         IM_CHECK_EQ(s.settings.icon_size, app::kMaxIconSize);
 
-        // Spacing spreads the icons apart without changing their size.
+        // Spacing is the distance between neighbouring icons, to the pixel:
+        // at zero they touch, and the bar is no thicker or thinner for it.
         app::set_icon_size(s, 40);
+        ctx->Yield(6);
+        const float thickness = viewport->Size.y;
+        const auto pitch = [&] { return ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x; };
+        const float icon_px = std::round(40.0f * s.dpi_scale);
+        ctx->ItemInputValue("**/###Spacing", 0);
         ctx->Yield(4);
-        const float gap_before = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Max.x;
+        IM_CHECK_EQ(s.settings.spacing, 0);
+        IM_CHECK(close_to(pitch(), icon_px));
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.GetWidth(), icon_px));
         ctx->ItemInputValue("**/###Spacing", 30);
         ctx->Yield(4);
         IM_CHECK_EQ(s.settings.spacing, 30);
-        const float gap_after = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Max.x;
-        IM_CHECK(gap_after > gap_before + 20.0f);
+        IM_CHECK(close_to(pitch(), icon_px + std::round(30.0f * s.dpi_scale)));
+        IM_CHECK(close_to(viewport->Size.y, thickness));
+        // Cells tile: no strip between two icons where a click lands on nothing.
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Max.x, ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x));
     });
 
     add("icon_size_from_the_bar_itself", [](ImGuiTestContext* ctx) {
@@ -606,6 +616,32 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         ctx->Yield(3);
         IM_CHECK(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
         ctx->PopupCloseAll();
+
+        // A vertical bar with spacing at zero: each icon is followed by its
+        // own name and then, immediately, the next icon. A one-line name
+        // does not hold a second line's worth of empty space open.
+        s.settings.edge = app::Edge::Left;
+        s.settings.spacing = 0;
+        ctx->Yield(10);
+        const float icon_px = std::round(static_cast<float>(s.settings.icon_size) * s.dpi_scale);
+        const ImRect explorer = ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull;
+        const ImRect notepad = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull;
+        const ImRect prompt = ctx->ItemInfo(bar_item(s.items[2]).c_str()).RectFull;
+        IM_CHECK(close_to(notepad.Min.y, explorer.Max.y));
+        IM_CHECK(close_to(prompt.Min.y, notepad.Max.y));
+        const float single = notepad.GetHeight() - icon_px;
+        const float doubled = explorer.GetHeight() - icon_px;
+        IM_CHECK(single > 0.0f && single < static_cast<float>(s.settings.label_size) * s.dpi_scale * 1.6f);
+        IM_CHECK(doubled > single * 1.6f && doubled < single * 2.2f);
+        // And the bar is no wider than it is without names.
+        const float with_names = viewport->Size.x;
+        s.settings.show_labels = false;
+        ctx->Yield(10);
+        IM_CHECK(close_to(viewport->Size.x, with_names));
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.GetHeight(), icon_px));
+        s.settings.show_labels = true;
+        ctx->Yield(10);
+        capture(ctx, "20-bar-left-names-tight", ui::kBarWindow);
     });
 
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {

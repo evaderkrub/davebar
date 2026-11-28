@@ -175,7 +175,7 @@ void appearance_page(app::AppState& s) {
     }
     ImGui::NewLine();
     ImGui::Dummy(ImVec2(0, em(0.2f)));
-    if (begin_row("Spacing", "The gap between neighbouring icons.", em(15.0f))) {
+    if (begin_row("Spacing", "The distance between neighbouring icons. At zero they touch.", em(15.0f))) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::SliderInt("###Spacing", &s.settings.spacing, 0, app::kMaxSpacing, "%d px", ImGuiSliderFlags_AlwaysClamp);
         end_row();

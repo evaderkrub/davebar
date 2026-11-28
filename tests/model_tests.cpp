@@ -150,10 +150,20 @@ static void bar_geometry() {
     s.icon_size = 32;
     s.spacing = 6;
     BarMetrics m = bar_metrics(s, 1.0f, 0.0f);
-    CHECK(!m.vertical && m.icon == 32);
-    CHECK(m.cell_w == m.cell_h && m.cell_w == 32 + 2 * m.pad);
-    CHECK(m.thickness == m.cell_h + 2 * m.margin);
-    CHECK(m.gap == 6);
+    CHECK(!m.vertical && m.icon == 32 && m.gap == 6);
+    // Spacing is the distance from one icon to the next, nothing added: a
+    // cell is its icon plus the spacing, and cells sit edge to edge.
+    CHECK(m.cell_along == 32 + 6);
+    CHECK(m.cell_cross == 32 + 2 * m.pad);
+    CHECK(m.thickness == m.cell_cross + 2 * m.margin);
+    std::vector<BarItem> pair{app_item("A", "a"), app_item("B", "b")};
+    CHECK(content_extent(m, pair, {}) == 2 * 32 + 2 * 6);
+    // Zero means zero: the icons touch.
+    Settings tight = s;
+    tight.spacing = 0;
+    const BarMetrics touching = bar_metrics(tight, 1.0f, 0.0f);
+    CHECK(touching.cell_along == 32 && content_extent(touching, pair, {}) == 64);
+    CHECK(touching.thickness == m.thickness); // spacing never changes the bar's thickness
     // Bigger icons make a thicker bar; that is the whole point of the setting.
     Settings big = s;
     big.icon_size = 96;
@@ -161,28 +171,42 @@ static void bar_geometry() {
     // Display scaling multiplies everything.
     const BarMetrics hi = bar_metrics(s, 2.0f, 0.0f);
     CHECK(hi.icon == 64 && hi.gap == 12 && hi.thickness > m.thickness * 2 - 4);
-    // Names add room under the icon and nothing else: the cells stay as wide
-    // as the icons, so turning names on never spreads the icons apart.
+
+    // Names on a horizontal bar: room for two lines across the bar under
+    // every icon, and nothing along it, so the icons stay where they were.
     s.show_labels = true;
-    const BarMetrics labelled = bar_metrics(s, 1.0f, 30.0f);
-    CHECK(labelled.cell_h == m.cell_h + 30 && labelled.cell_w == m.cell_w);
-    CHECK(labelled.thickness == labelled.cell_h + 2 * labelled.margin);
-    std::vector<BarItem> row{app_item("A", "a"), app_item("A much longer name than its icon", "b")};
-    CHECK(content_extent(labelled, row) == content_extent(m, row));
-    // On a vertical bar the names go under the icons too, so the bar stays
-    // exactly as wide as it is without them.
+    const BarMetrics labelled = bar_metrics(s, 1.0f, 15.0f);
+    CHECK(labelled.label_step == 15 && labelled.label_tail == 3);
+    CHECK(labelled.cell_cross == m.cell_cross + 2 * 15 + 3 && labelled.cell_along == m.cell_along);
+    CHECK(labelled.thickness == labelled.cell_cross + 2 * labelled.margin);
+    CHECK(item_extent(labelled, pair[0], 1) == m.cell_along && item_extent(labelled, pair[0], 2) == m.cell_along);
+    CHECK(content_extent(labelled, pair, {1, 2}) == content_extent(m, pair, {}));
+
+    // Names on a vertical bar: the bar stays as wide as without them, and
+    // each item is only as long as its own name needs, so a short name
+    // leaves no hole before the next icon.
     s.edge = Edge::Right;
-    const BarMetrics side = bar_metrics(s, 1.0f, 30.0f);
-    CHECK(side.vertical && side.cell_w == m.cell_w && side.thickness == m.thickness);
-    CHECK(side.cell_h == m.cell_h + 30);
+    const BarMetrics side = bar_metrics(s, 1.0f, 15.0f);
+    CHECK(side.vertical && side.cell_cross == m.cell_cross && side.thickness == m.thickness);
+    CHECK(item_extent(side, pair[0], 1) == m.cell_along + 15 + 3);
+    CHECK(item_extent(side, pair[0], 2) == m.cell_along + 30 + 3);
+    CHECK(item_extent(side, pair[0], 9) == m.cell_along + 30 + 3); // never more than two lines
+    CHECK(item_extent(side, pair[0], 0) == m.cell_along);
+    CHECK(content_extent(side, pair, {1, 2}) == 2 * m.cell_along + 45 + 6);
+    Settings tight_side = s;
+    tight_side.spacing = 0;
+    CHECK(item_extent(bar_metrics(tight_side, 1.0f, 15.0f), pair[0], 1) == 32 + 15 + 3);
+    // With names off, a vertical bar ignores line counts altogether.
+    s.show_labels = false;
+    CHECK(item_extent(bar_metrics(s, 1.0f, 15.0f), pair[0], 2) == m.cell_along);
     // A nonsense scale must not produce a zero-size window.
     CHECK(bar_metrics(s, 0.0f, 0.0f).icon == 32);
 
     std::vector<BarItem> items{app_item("A", "a"), BarItem{}, app_item("B", "b")};
     items[1].kind = BarItem::Kind::Separator;
-    CHECK(content_extent(m, items) == 2 * m.cell_w + m.separator + 2 * m.gap);
-    CHECK(content_extent(m, {}) == 0);
-    CHECK(item_extent(side, items[0]) == side.cell_h);
+    CHECK(content_extent(m, items, {}) == 2 * m.cell_along + m.separator);
+    CHECK(content_extent(m, {}, {}) == 0);
+    CHECK(item_extent(side, items[1], 2) == side.separator);
 
     CHECK(content_start(Align::Start, 1000, 10, 100, 200) == 10);
     CHECK(content_start(Align::Center, 1000, 10, 100, 200) == 400);
