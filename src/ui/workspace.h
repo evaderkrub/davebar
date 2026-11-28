@@ -31,6 +31,9 @@ ImU32 label_color(const app::Settings& settings);
 // Likewise for separator lines; left alone they use the theme's faint text color.
 ImU32 separator_color(const app::Settings& settings);
 
+// How many running marks the bar drew on its last frame. For tests.
+int running_marks_drawn();
+
 // The pieces, one per file.
 void draw_bar(app::AppState& state);
 void draw_settings(app::AppState& state);

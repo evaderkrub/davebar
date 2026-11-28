@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <unordered_map>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
@@ -129,6 +131,12 @@ struct Inbox {
     std::vector<app::InstalledApp> apps;
     bool apps_ready = false;
     std::atomic<bool> dialog_open{false};
+    shell::Running running;
+    bool running_ready = false;
+    // The watcher sleeps on this so shutdown does not have to wait out its nap.
+    std::condition_variable wake;
+    bool stopping = false;
+    std::atomic<bool> watching{true};
 };
 
 // Dear ImGui creates the secondary windows (settings, menus, tooltips); this
@@ -175,6 +183,13 @@ struct Desktop {
 
     Inbox inbox;
     std::thread scan;
+    // Looks at the desktop's windows every so often, off the frame loop,
+    // and speaks up only when the set of open apps has changed, so an idle
+    // bar stays asleep.
+    std::thread watcher;
+    app::RunningSnapshot open_apps;
+    std::unordered_map<std::string, std::string> programs; // target -> its program file
+    void mark_running();
 #ifdef APP_TESTING
     ImGuiTestEngine* engine = nullptr;
 #endif
@@ -286,6 +301,30 @@ bool Desktop::init(int argc, char** argv) {
 
     update_dock();
     SDL_ShowWindow(window);
+    if (!sandbox) {
+        watcher = std::thread([this] {
+            shell::Running last;
+            bool first = true;
+            std::unique_lock lock(inbox.mutex);
+            while (!inbox.stopping) {
+                if (inbox.watching) {
+                    lock.unlock();
+                    shell::Running now = shell::running_apps();
+                    lock.lock();
+                    if (first || !(now == last)) {
+                        first = false;
+                        last = now;
+                        inbox.running = std::move(now);
+                        inbox.running_ready = true;
+                        SDL_Event event{};
+                        event.type = SDL_EVENT_USER;
+                        SDL_PushEvent(&event);
+                    }
+                }
+                inbox.wake.wait_for(lock, std::chrono::milliseconds(1500), [this] { return inbox.stopping; });
+            }
+        });
+    }
 
 #ifdef APP_TESTING
     engine = ImGuiTestEngine_CreateContext();
@@ -383,11 +422,34 @@ void Desktop::collect() {
             inbox.apps.clear();
             inbox.apps_ready = false;
         }
+        if (inbox.running_ready) {
+            open_apps.executables = std::move(inbox.running.executables);
+            open_apps.app_ids = std::move(inbox.running.app_ids);
+            inbox.running = shell::Running{};
+            inbox.running_ready = false;
+        }
+        inbox.watching = state.settings.show_running;
     }
+    mark_running();
     if (files.empty()) return;
     std::vector<app::BarItem> described;
     for (const std::string& file : files) described.push_back(describe(file));
     app::accept_files(state, purpose, described);
+}
+
+void Desktop::mark_running() {
+    // Under test the list is whatever the test put there.
+    if (sandbox) return;
+    state.running.clear();
+    if (!state.settings.show_running) return;
+    for (const app::BarItem& item : state.items) {
+        if (item.kind != app::BarItem::Kind::App) continue;
+        // Asking the shell what a target stands for costs a few
+        // milliseconds, so each distinct target is asked about once.
+        auto found = programs.find(item.target);
+        if (found == programs.end()) found = programs.emplace(item.target, shell::executable_for(item.target)).first;
+        if (app::is_running(item.target, found->second, open_apps)) state.running.push_back(item.uid);
+    }
 }
 
 void Desktop::serve() {
@@ -531,6 +593,12 @@ int Desktop::shutdown() {
     ImGuiTestEngine_Stop(engine);
 #endif
     if (scan.joinable()) scan.join();
+    {
+        const std::lock_guard lock(inbox.mutex);
+        inbox.stopping = true;
+    }
+    inbox.wake.notify_all();
+    if (watcher.joinable()) watcher.join();
     persist(true);
     host::undock(window);
     ui::icons::clear();

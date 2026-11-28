@@ -57,7 +57,7 @@ app_warnings(app_core)
 # no ImGui, so it too has a console test of its own.
 add_library(app_shell STATIC src/platform/shell_windows.cpp)
 target_include_directories(app_shell PUBLIC src)
-target_link_libraries(app_shell PUBLIC shell32 ole32 uuid user32 gdi32 advapi32)
+target_link_libraries(app_shell PUBLIC shell32 ole32 uuid user32 gdi32 advapi32 dwmapi propsys)
 app_warnings(app_shell)
 
 # The Direct3D 11 renderer backend rather than SDL's 2D renderer: menus,

@@ -360,6 +360,52 @@ static void files_from_dialogs_and_drops() {
     CHECK(state.items.size() == 3); // none of that touched the bar itself
 }
 
+static void running_apps_are_matched() {
+    RunningSnapshot open;
+    open.executables = {"C:\\Program Files\\Editor\\Editor.exe", "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_1.0\\Notepad\\Notepad.exe"};
+    open.app_ids = {"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"};
+    // By full path, whatever the letter case.
+    CHECK(is_running("c:\\program files\\editor\\EDITOR.EXE", "", open));
+    // By file name when the paths differ: System32's notepad.exe only starts
+    // the packaged one, which is what actually owns the window.
+    CHECK(is_running("C:\\Windows\\System32\\notepad.exe", "", open));
+    CHECK(!is_running("C:\\Windows\\System32\\cmd.exe", "", open));
+    CHECK(!is_running("C:\\Tools\\MyEditor.exe", "", open)); // a longer name that merely ends the same
+    // Store apps by application id.
+    CHECK(is_running("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "", open));
+    CHECK(is_running("SHELL:appsfolder\\microsoft.windowscalculator_8wekyb3d8bbwe!app", "", open));
+    CHECK(!is_running("shell:AppsFolder\\Some.Other_app!App", "", open));
+    CHECK(!is_running("shell:AppsFolder\\", "", open));
+    // A desktop app picked from the installed list: known by the program
+    // the platform layer resolved it to.
+    CHECK(is_running("shell:AppsFolder\\{6D809377-6AF0-444B-8957-A3773F02200E}\\Editor\\Editor.exe", "C:\\Program Files\\Editor\\Editor.exe", open));
+    CHECK(!is_running("shell:AppsFolder\\{GUID}\\Other\\Other.exe", "C:\\Program Files\\Other\\Other.exe", open));
+    CHECK(!is_running("shell:AppsFolder\\{GUID}\\Unresolved.exe", "", open)); // a shell name is not a path
+    // Nothing open, nothing running; nothing named, nothing matched.
+    CHECK(!is_running("C:\\Program Files\\Editor\\Editor.exe", "", RunningSnapshot{}));
+    CHECK(!is_running("", "", open));
+    CHECK(!is_running("C:\\Folder\\", "", open));
+
+    AppState state;
+    const int a = add_item(state, app_item("A", "a.exe"));
+    const int b = add_item(state, app_item("B", "b.exe"));
+    CHECK(!item_running(state, a));
+    state.running = {b};
+    CHECK(item_running(state, b) && !item_running(state, a));
+    // Marking an app as running is not an edit to the saved list.
+    const std::string before = serialize_config(state.settings, state.items);
+    state.running = {a, b};
+    CHECK(serialize_config(state.settings, state.items) == before);
+    Settings off;
+    off.show_running = false;
+    Settings loaded;
+    std::vector<BarItem> items;
+    std::string error;
+    CHECK(parse_config(serialize_config(off, {}), loaded, items, error) && !loaded.show_running);
+    CHECK(Settings{}.show_running);
+    CHECK(!parse_config("show_running=sometimes\n", loaded, items, error));
+}
+
 static void filtering() {
     CHECK(matches_filter("Visual Studio Code", ""));
     CHECK(matches_filter("Visual Studio Code", "studio"));
@@ -411,6 +457,7 @@ int main() {
     launching();
     edit_dialog();
     files_from_dialogs_and_drops();
+    running_apps_are_matched();
     filtering();
     commands_and_defaults();
     std::printf(failures ? "model tests: %d failure(s)\n" : "model tests: all passed\n", failures);

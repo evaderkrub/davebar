@@ -2,6 +2,9 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <dwmapi.h>
+#include <propsys.h>
+#include <appmodel.h>
 #include <shobjidl.h>
 #include <knownfolders.h>
 #include <wrl/client.h>
@@ -333,6 +336,90 @@ bool set_run_at_startup(bool enabled, std::string& error) {
     if (status == ERROR_SUCCESS) return true;
     error = "Could not change the startup list: " + system_message(static_cast<DWORD>(status));
     return false;
+}
+
+namespace {
+
+// Spelled out rather than taken from propkey.h so nothing extra is linked.
+const PROPERTYKEY kAppUserModelId = {{0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5};
+const PROPERTYKEY kLinkTargetParsingPath = {{0xB9B4B3FC, 0x2B51, 0x4A42, {0xB5, 0xD8, 0x32, 0x41, 0x46, 0xAF, 0xCF, 0x25}}, 2};
+
+void add_unique(std::vector<std::string>& list, std::string value) {
+    if (value.empty()) return;
+    for (const std::string& existing : list)
+        if (_stricmp(existing.c_str(), value.c_str()) == 0) return;
+    list.push_back(std::move(value));
+}
+
+BOOL CALLBACK collect_window(HWND hwnd, LPARAM parameter) {
+    Running& running = *reinterpret_cast<Running*>(parameter);
+    // The windows a person would call "open": visible, not owned by another
+    // window, not a tool palette, with a title. The taskbar uses much the
+    // same test.
+    if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) || GetWindowTextLengthW(hwnd) == 0) return TRUE;
+    if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+    // Cloaked windows exist but are not shown: suspended Store apps and
+    // windows on other virtual desktops. 14 is DWMWA_CLOAKED.
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, 14, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
+    // The desktop itself is a window of Explorer's; counting it would mark
+    // File Explorer as open on every machine, always.
+    wchar_t window_class[64] = {};
+    GetClassNameW(hwnd, window_class, 64);
+    if (wcscmp(window_class, L"Progman") == 0 || wcscmp(window_class, L"WorkerW") == 0) return TRUE;
+
+    ComPtr<IPropertyStore> store;
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store)))) {
+        PROPVARIANT value;
+        PropVariantInit(&value);
+        if (SUCCEEDED(store->GetValue(kAppUserModelId, &value)) && value.vt == VT_LPWSTR && value.pwszVal) add_unique(running.app_ids, narrow(value.pwszVal));
+        PropVariantClear(&value);
+    }
+    DWORD process_id = 0;
+    GetWindowThreadProcessId(hwnd, &process_id);
+    if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id)) {
+        std::wstring path(32768, L'\0');
+        DWORD length = static_cast<DWORD>(path.size());
+        if (QueryFullProcessImageNameW(process, 0, path.data(), &length)) {
+            path.resize(length);
+            add_unique(running.executables, narrow(path));
+        }
+        wchar_t id[512];
+        UINT32 id_length = 512;
+        if (GetApplicationUserModelId(process, &id_length, id) == ERROR_SUCCESS) add_unique(running.app_ids, narrow(id));
+        CloseHandle(process);
+    }
+    return TRUE;
+}
+
+}
+
+std::string executable_for(const std::string& target) {
+    const std::wstring file = resolve(widen(target));
+    if (file.empty()) return {};
+    if (!is_shell_name(file)) return lower_extension(file) == L".lnk" ? std::string() : narrow(file);
+    ComScope com;
+    ComPtr<IShellItem2> item;
+    if (FAILED(SHCreateItemFromParsingName(file.c_str(), nullptr, IID_PPV_ARGS(&item)))) return {};
+    PWSTR path = nullptr;
+    std::string result;
+    if (SUCCEEDED(item->GetString(kLinkTargetParsingPath, &path)) && path) {
+        const std::wstring found = expand(path);
+        // Some entries answer with an id rather than a file; only a real
+        // program on disk is of use for matching against running ones.
+        if (found.find(L'\\') != std::wstring::npos && file_exists(found)) result = narrow(found);
+    }
+    if (path) CoTaskMemFree(path);
+    return result;
+}
+
+Running running_apps() {
+    Running running;
+    ComScope com;
+    EnumWindows(collect_window, reinterpret_cast<LPARAM>(&running));
+    std::sort(running.executables.begin(), running.executables.end());
+    std::sort(running.app_ids.begin(), running.app_ids.end());
+    return running;
 }
 
 std::string windows_directory() {

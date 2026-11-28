@@ -85,6 +85,8 @@ struct Settings {
     // windows stop at its edge instead of sliding underneath.
     bool reserve_space = true;
     bool run_at_startup = false;
+    // Mark the icons of apps that currently have a window open.
+    bool show_running = true;
     bool operator==(const Settings&) const = default;
 };
 
@@ -230,6 +232,11 @@ struct AppState {
     // tests see a launch without asking the operating system.
     std::vector<LaunchRequest> launched;
 
+    // Uids of the items whose app has a window open right now. Kept beside
+    // the items rather than in them: it changes by itself all day and must
+    // not make the saved list look edited.
+    std::vector<int> running;
+
     Picker picker;
     Editor editor;
 
@@ -264,6 +271,23 @@ bool commit_edit(AppState& state, std::string& error);
 // Files chosen in a native dialog or dropped on the bar, already described
 // by the platform layer.
 void accept_files(AppState& state, Browse purpose, const std::vector<BarItem>& files);
+
+// What is open on the desktop, as the platform layer saw it: the program
+// file behind every ordinary window, and the application id of each window
+// that has one (Store apps are known by id, not by a file).
+struct RunningSnapshot {
+    std::vector<std::string> executables;
+    std::vector<std::string> app_ids;
+};
+// Whether an item's app is among them. `executable` is the program the
+// target resolves to, if the platform layer could tell (a "shell:AppsFolder"
+// entry for a desktop app resolves to its .exe); empty otherwise.
+//
+// A program matches by full path, or failing that by file name alone: on
+// current Windows several classic programs in System32 are stubs that start
+// a packaged copy living somewhere else under the same name.
+bool is_running(std::string_view target, std::string_view executable, const RunningSnapshot& snapshot);
+bool item_running(const AppState& state, int uid);
 
 // Case-insensitive "every word of the query appears in the name".
 bool matches_filter(std::string_view name, std::string_view query);

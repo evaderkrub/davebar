@@ -14,6 +14,7 @@
 namespace dbar::ui {
 namespace {
 
+int marks_drawn = 0;   // running marks on the last frame
 float scroll = 0.0f;   // pixels scrolled along the bar when the apps overflow it
 int dragged_uid = 0;   // app that has been moved during the current press
 
@@ -67,6 +68,8 @@ ImU32 label_color(const app::Settings& settings) {
     const unsigned rgb = static_cast<unsigned>(settings.label_color);
     return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
 }
+
+int running_marks_drawn() { return marks_drawn; }
 
 ImU32 separator_color(const app::Settings& settings) {
     if (settings.separator_color == app::kLabelColorAuto) return palette().textFaint;
@@ -174,6 +177,7 @@ void draw_bar(app::AppState& s) {
         cursor += extents[static_cast<size_t>(i)];
     }
 
+    marks_drawn = 0;
     int move_from = -1, move_to = -1, remove = -1, edit = -1;
     bool any_active = false;
     const app::BarItem* tooltip = nullptr;
@@ -254,6 +258,23 @@ void draw_bar(app::AppState& s) {
 
         const ImVec2 icon_at = at(along + static_cast<float>(m.gap / 2), cross_start + static_cast<float>(m.pad));
         draw_app_icon(draw, item.icon_source(), icon_at, static_cast<float>(m.icon));
+        if (s.settings.show_running && app::item_running(s, item.uid)) {
+            // A short accent bar on the bar's outer edge, centered on the
+            // icon: where the Windows taskbar puts its own mark, so it reads
+            // the same way. It sits in the bar's margin and takes no room.
+            const float mark = std::max(2.0f, std::round(3.0f * s.dpi_scale));
+            const float mark_length = std::max(mark * 2.0f, std::round(static_cast<float>(m.icon) * 0.34f));
+            const bool far_side = s.settings.edge == app::Edge::Bottom || s.settings.edge == app::Edge::Right;
+            // One pixel in from the very edge, so it reads as a mark on the
+            // bar rather than something cut off by the screen.
+            const float inset = std::max(1.0f, std::round(s.dpi_scale));
+            const float mark_cross = far_side ? cross - mark - inset : inset;
+            const float mark_along = along + static_cast<float>(m.gap / 2) + std::round((static_cast<float>(m.icon) - mark_length) * 0.5f);
+            const ImVec2 mark_min = at(mark_along, mark_cross);
+            const ImVec2 mark_size = box(mark_length, mark);
+            draw->AddRectFilled(mark_min, ImVec2(mark_min.x + mark_size.x, mark_min.y + mark_size.y), p.accent, mark * 0.5f);
+            ++marks_drawn;
+        }
         if (m.labels) {
             ImGui::PushFont(fonts().regular, label_base);
             float y = icon_at.y + static_cast<float>(m.icon) + label_line * 0.1f;

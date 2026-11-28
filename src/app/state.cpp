@@ -109,6 +109,7 @@ std::string serialize_config(const Settings& s, const std::vector<BarItem>& item
     out += std::string("always_on_top=") + flag(s.always_on_top) + "\n";
     out += std::string("reserve_space=") + flag(s.reserve_space) + "\n";
     out += std::string("run_at_startup=") + flag(s.run_at_startup) + "\n";
+    out += std::string("show_running=") + flag(s.show_running) + "\n";
     for (const BarItem& item : items) {
         if (item.kind == BarItem::Kind::Separator) { out += "\n[separator]\n"; continue; }
         out += "\n[app]\n";
@@ -206,6 +207,8 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
             if (!parse_bool(value, parsed.reserve_space)) return fail("reserve_space must be 0 or 1.");
         } else if (key == "run_at_startup") {
             if (!parse_bool(value, parsed.run_at_startup)) return fail("run_at_startup must be 0 or 1.");
+        } else if (key == "show_running") {
+            if (!parse_bool(value, parsed.show_running)) return fail("show_running must be 0 or 1.");
         }
     }
     settings = parsed;
@@ -422,6 +425,39 @@ void accept_files(AppState& state, Browse purpose, const std::vector<BarItem>& f
         state.editor.draft.icon = files.front().icon_source();
         break;
     }
+}
+
+namespace {
+constexpr std::string_view kAppsFolder = "shell:appsfolder\\";
+
+std::string_view file_name(std::string_view path) {
+    const size_t slash = path.find_last_of("\\/");
+    return slash == std::string_view::npos ? path : path.substr(slash + 1);
+}
+}
+
+bool is_running(std::string_view target, std::string_view executable, const RunningSnapshot& snapshot) {
+    const std::string wanted_target = lowered(target);
+    if (wanted_target.rfind(kAppsFolder, 0) == 0) {
+        const std::string_view id = std::string_view(wanted_target).substr(kAppsFolder.size());
+        for (const std::string& running : snapshot.app_ids)
+            if (!id.empty() && lowered(running) == id) return true;
+    }
+    // The resolved program if there is one, else the target itself when it
+    // is a file path rather than a shell name.
+    const std::string program = !executable.empty() ? lowered(executable) : wanted_target.rfind("shell:", 0) == 0 ? std::string() : wanted_target;
+    if (program.empty()) return false;
+    const std::string_view name = file_name(program);
+    if (name.empty()) return false;
+    for (const std::string& running : snapshot.executables) {
+        const std::string candidate = lowered(running);
+        if (candidate == program || file_name(candidate) == name) return true;
+    }
+    return false;
+}
+
+bool item_running(const AppState& state, int uid) {
+    return std::find(state.running.begin(), state.running.end(), uid) != state.running.end();
 }
 
 bool matches_filter(std::string_view name, std::string_view query) {

@@ -57,4 +57,19 @@ bool set_run_at_startup(bool enabled, std::string& error);
 
 std::string windows_directory();
 
+// The program file a bar target stands for, if it can be told: a path is
+// made absolute, and a "shell:AppsFolder" entry for a desktop app gives the
+// .exe behind it. Empty for Store apps and anything else with no file.
+std::string executable_for(const std::string& target);
+
+// What is open right now: for every ordinary top-level window (the ones
+// Alt+Tab would show), the program that owns it and its application id if it
+// has one. Safe to call from any thread.
+struct Running {
+    std::vector<std::string> executables;
+    std::vector<std::string> app_ids;
+    bool operator==(const Running&) const = default;
+};
+Running running_apps();
+
 }

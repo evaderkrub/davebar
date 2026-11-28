@@ -209,6 +209,7 @@ void appearance_page(app::AppState& s) {
         ImGui::SliderInt("###Spacing", &s.settings.spacing, 0, app::kMaxSpacing, "%d px", ImGuiSliderFlags_AlwaysClamp);
         end_row();
     }
+    toggle_row("Show running apps", "Mark the icon of every app that has a window open.", &s.settings.show_running);
     toggle_row("Show names", "Print each app's name under its icon. Long names wrap onto a second line; the icons stay where they are.", &s.settings.show_labels);
     if (begin_row("Name size", "How tall the letters are.", em(15.0f))) {
         ImGui::SetNextItemWidth(-FLT_MIN);

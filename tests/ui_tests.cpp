@@ -87,6 +87,7 @@ static void reset(ImGuiTestContext* ctx) {
     s.status.clear();
     s.quit_requested = false;
     s.picker = app::Picker{};
+    s.running.clear();
     ctx->Yield(6);
 }
 
@@ -730,6 +731,53 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         ctx->PopupCloseAll();
         // The two color settings are independent of each other.
         IM_CHECK_EQ(s.settings.label_color, app::kLabelColorAuto);
+    });
+
+    add("running_apps_are_marked_on_the_bar", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 0);
+        // The platform layer reports which items have a window open; here
+        // the test plays that part.
+        s.running = {s.items[1].uid, s.items[3].uid};
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 2);
+        capture(ctx, "25-bar-running", ui::kBarWindow);
+        // The mark follows the app when it is moved, and goes when the app
+        // closes or is taken off the bar.
+        app::move_item(s, 1, 0);
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 2);
+        s.running = {s.items[0].uid};
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 1);
+        app::remove_item(s, 0);
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 0);
+        // A mark takes no room: the bar is the size it was, on any edge.
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const float thickness = viewport->Size.y;
+        s.running = {s.items[0].uid, s.items[1].uid, s.items[2].uid};
+        ctx->Yield(6);
+        IM_CHECK(close_to(viewport->Size.y, thickness));
+        IM_CHECK_EQ(ui::running_marks_drawn(), 3);
+        s.settings.edge = app::Edge::Left;
+        ctx->Yield(10);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 3);
+        capture(ctx, "26-bar-left-running", ui::kBarWindow);
+        s.settings.edge = app::Edge::Bottom;
+        ctx->Yield(10);
+
+        // It can be switched off.
+        open_settings(ctx, "Appearance");
+        ctx->ItemClick("**/###Show running apps");
+        ctx->Yield(3);
+        IM_CHECK(!s.settings.show_running);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 0);
+        ctx->ItemClick("**/###Show running apps");
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 3);
     });
 
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {

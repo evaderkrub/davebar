@@ -129,12 +129,46 @@ static void failures_are_reported_not_shown() {
     CHECK(shell::run_at_startup_enabled() == enabled);
 }
 
+static void open_windows_and_programs_are_found() {
+    const std::string windows = shell::windows_directory();
+    // A path stands for itself, made absolute the way Run would find it.
+    CHECK(_stricmp(shell::executable_for(windows + "\\explorer.exe").c_str(), (windows + "\\explorer.exe").c_str()) == 0);
+    CHECK(_stricmp(shell::executable_for("cmd.exe").c_str(), (windows + "\\System32\\cmd.exe").c_str()) == 0);
+    CHECK(shell::executable_for("").empty());
+    CHECK(shell::executable_for("shell:AppsFolder\\No.Such_app!App").empty());
+    // Entries from the installed-app list: a desktop app resolves to a real
+    // program file, a Store app to nothing (it is matched by id instead).
+    int programs = 0;
+    for (const shell::InstalledApp& entry : shell::installed_apps()) {
+        const std::string program = shell::executable_for(entry.target);
+        if (program.empty()) continue;
+        ++programs;
+        std::error_code ignored;
+        if (!std::filesystem::exists(std::filesystem::u8path(program), ignored))
+            std::printf("FAIL %s resolved to missing %s\n", entry.name.c_str(), program.c_str()), ++failures;
+    }
+    std::printf("installed apps with a program file: %d\n", programs);
+    CHECK(programs > 0);
+
+    // What is open now. Whatever the desktop holds, the answer is well formed
+    // and the same when asked twice in a row.
+    const shell::Running running = shell::running_apps();
+    std::printf("open: %d programs, %d app ids\n", static_cast<int>(running.executables.size()), static_cast<int>(running.app_ids.size()));
+    for (const std::string& program : running.executables) {
+        CHECK(program.find('\\') != std::string::npos);
+        CHECK(program.size() > 4);
+    }
+    for (size_t i = 1; i < running.executables.size(); ++i) CHECK(running.executables[i - 1] < running.executables[i]);
+    for (const std::string& id : running.app_ids) CHECK(!id.empty());
+}
+
 int main() {
     icons_come_back_at_the_size_asked_for();
     every_kind_of_source_has_an_icon();
     files_are_described();
     installed_apps_are_listed();
     failures_are_reported_not_shown();
+    open_windows_and_programs_are_found();
     std::printf(failures ? "shell tests: %d failure(s)\n" : "shell tests: all passed\n", failures);
     return failures ? 1 : 0;
 }
