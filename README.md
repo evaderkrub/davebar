@@ -45,10 +45,11 @@ the large artwork rather than a stretched small one. Sizes are in pixels at
 
 | Page | Setting | What it does |
 | --- | --- | --- |
-| Appearance | Spacing | Distance between neighbouring icons, 0 to 32 px. At 0 they touch. |
+| Appearance | Icon spacing | Distance between neighbouring icons, 0 to 32 px. At 0 they touch. |
 | Appearance | Show names | Prints each app's name under its icon. A name wider than its icon wraps onto a second line; names never spread the icons apart. A horizontal bar is made two name-lines thicker; on a vertical bar each icon takes only the lines its own name needs. |
 | Appearance | Name size | Height of the names, 8 to 32 px. Independent of icon size and interface scale. |
 | Appearance | Name color | Automatic (the theme's text color, readable on every theme) or any color you pick. |
+| Appearance | Separators | Their own spacing (the space on each side of the line, 0 to 32 px), thickness (1 to 16 px), length (10% to 100% of the bar's thickness) and color (automatic or any color). |
 | Appearance | Theme | Ember Dark, Slate Dark, Light, Midnight, Nord. |
 | Appearance | Interface scale | 70% to 200% for the settings window and menus (also Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel off the bar). Icons and names keep their own sizes. |
 | Behavior | Screen edge | Bottom, Top, Left or Right. Left and Right stack the icons vertically. |

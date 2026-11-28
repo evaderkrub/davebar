@@ -68,6 +68,12 @@ ImU32 label_color(const app::Settings& settings) {
     return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
 }
 
+ImU32 separator_color(const app::Settings& settings) {
+    if (settings.separator_color == app::kLabelColorAuto) return palette().textFaint;
+    const unsigned rgb = static_cast<unsigned>(settings.separator_color);
+    return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
+}
+
 void draw_bar(app::AppState& s) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const Palette& p = palette();
@@ -204,21 +210,31 @@ void draw_bar(app::AppState& s) {
 
         if (item.kind == app::BarItem::Kind::Separator) {
             std::snprintf(id, sizeof(id), "separator-%d", item.uid);
-            ImGui::InvisibleButton(id, size);
+            // The space a separator takes is exactly what the settings say,
+            // which can be a single pixel. The area that answers the mouse
+            // is kept wide enough to grab regardless, reaching a little over
+            // its neighbours when it has to.
+            const float grab = std::max(extent, std::round(9.0f * s.dpi_scale));
+            const ImVec2 grab_min = at(along - std::round((grab - extent) * 0.5f), cross_start);
+            const ImVec2 grab_size = box(grab, cell_cross);
+            ImGui::SetCursorScreenPos(grab_min);
+            ImGui::InvisibleButton(id, grab_size);
             drag(i, item.uid);
-            // A separator is a thin target; lighting up under the pointer
-            // is what says it can be picked up and moved.
+            // Lighting up under the pointer is what says it can be picked
+            // up and moved.
             const bool held = ImGui::IsItemActive();
-            if (held || ImGui::IsItemHovered()) {
-                draw->AddRectFilled(min, max, held ? p.accentFill : p.surfaceHovered, 3.0f);
+            const bool over = held || ImGui::IsItemHovered();
+            if (over) {
+                draw->AddRectFilled(grab_min, ImVec2(grab_min.x + grab_size.x, grab_min.y + grab_size.y), held ? p.accentFill : p.surfaceHovered, 3.0f);
                 ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
             }
-            const float inset = cell_cross * 0.12f;
-            const ImVec2 a = at(std::round(along + extent * 0.5f), cross_start + inset);
-            const ImVec2 b = at(std::round(along + extent * 0.5f), cross_start + cell_cross - inset);
-            // Drawn in a text color, two pixels wide: in the border color it
-            // vanished against the bar and adding one looked like nothing happened.
-            draw->AddLine(a, b, held || ImGui::IsItemHovered() ? p.textMuted : p.textFaint, std::max(2.0f, std::round(2.0f * s.dpi_scale)));
+            const float line = static_cast<float>(m.separator_line);
+            const float span_px = std::round(cell_cross * static_cast<float>(std::clamp(s.settings.separator_length, app::kMinSeparatorLength, app::kMaxSeparatorLength)) / 100.0f);
+            const float line_along = along + std::round((extent - line) * 0.5f);
+            const float line_cross = cross_start + std::round((cell_cross - span_px) * 0.5f);
+            const ImVec2 a = at(line_along, line_cross);
+            const ImVec2 extent_box = box(line, span_px);
+            draw->AddRectFilled(a, ImVec2(a.x + extent_box.x, a.y + extent_box.y), separator_color(s.settings), std::min(line, span_px) * 0.5f);
             std::snprintf(id, sizeof(id), "separator-menu-%d", item.uid);
             if (ImGui::BeginPopupContextItem(id)) {
                 if (menu_item(ICON_MD_DELETE, "Remove separator")) remove = i;

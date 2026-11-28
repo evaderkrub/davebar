@@ -28,6 +28,8 @@ void draw_workspace(app::AppState& state);
 // The color app names are drawn in on the bar: the user's choice, or the
 // theme's text color when they have not made one.
 ImU32 label_color(const app::Settings& settings);
+// Likewise for separator lines; left alone they use the theme's faint text color.
+ImU32 separator_color(const app::Settings& settings);
 
 // The pieces, one per file.
 void draw_bar(app::AppState& state);

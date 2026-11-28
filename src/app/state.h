@@ -37,6 +37,12 @@ constexpr int kDefaultLabelSize = 13;
 // "Use the theme's text color": always the most readable choice against the
 // bar, and it follows a switch between dark and light themes.
 constexpr int kLabelColorAuto = -1;
+// Separators: the line's thickness in pixels and its length as a share of
+// the bar's thickness, both at 100% display scaling.
+constexpr int kMinSeparatorSize = 1;
+constexpr int kMaxSeparatorSize = 16;
+constexpr int kMinSeparatorLength = 10;
+constexpr int kMaxSeparatorLength = 100;
 // A name wraps once under its icon, then is cut.
 constexpr int kMaxLabelLines = 2;
 
@@ -65,6 +71,12 @@ struct Settings {
     bool show_labels = false;
     int label_size = kDefaultLabelSize;
     int label_color = kLabelColorAuto; // kLabelColorAuto or 0xRRGGBB
+    // Separators have a spacing of their own: the space on each side of the
+    // line, independent of the spacing between icons.
+    int separator_spacing = 6;
+    int separator_size = 2;            // thickness of the line
+    int separator_length = 76;         // percent of the bar's thickness
+    int separator_color = kLabelColorAuto; // kLabelColorAuto or 0xRRGGBB
     Edge edge = Edge::Bottom;
     Align align = Align::Center;
     int monitor = 0;               // index into the displays, clamped when one is unplugged
@@ -116,7 +128,8 @@ struct BarMetrics {
     int label_step = 0;            // height of one line of name
     int label_tail = 0;            // breathing room under the last line
     int margin = 0;                // between the cells and the bar's edges
-    int separator = 0;             // length a separator takes along the bar
+    int separator = 0;             // length a separator takes along the bar: its line plus the space either side
+    int separator_line = 0;        // thickness of the line itself
     int thickness = 0;             // the bar's short side
 };
 // `label_step` is the height in pixels of one line of name, measured by the

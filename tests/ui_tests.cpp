@@ -663,6 +663,75 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         capture(ctx, "20-bar-left-names-tight", ui::kBarWindow);
     });
 
+    add("separators_have_their_own_spacing_size_and_color", [](ImGuiTestContext* ctx) {
+        reset(ctx);
+        app::AppState& s = state(ctx);
+        app::add_separator(s, 2);
+        ctx->Yield(4);
+        IM_CHECK(order(s) == "FN|CT");
+        const auto gap = [&] { return ctx->ItemInfo(bar_item(s.items[3]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Max.x; };
+        const auto px = [&](int value) { return std::round(static_cast<float>(value) * s.dpi_scale); };
+        const float icons_apart = ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x;
+        open_settings(ctx, "Appearance");
+        scroll_page(ctx, 0.5f);
+
+        // The room between the icons either side of a separator is its line
+        // plus its own spacing on each side, to the pixel.
+        ctx->ItemInputValue("**/###Separator spacing", 20);
+        ctx->ItemInputValue("**/###Separator thickness", 4);
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.settings.separator_spacing, 20);
+        IM_CHECK_EQ(s.settings.separator_size, 4);
+        IM_CHECK(close_to(gap(), px(4) + 2.0f * px(20)));
+        // It is a separate setting: the icons have not moved apart.
+        IM_CHECK(close_to(ctx->ItemInfo(bar_item(s.items[1]).c_str()).RectFull.Min.x - ctx->ItemInfo(bar_item(s.items[0]).c_str()).RectFull.Min.x, icons_apart));
+        capture(ctx, "22-bar-separator-wide", ui::kBarWindow);
+        // And the icon spacing does not change the separator's.
+        s.settings.spacing = 0;
+        ctx->Yield(4);
+        IM_CHECK(close_to(gap(), px(4) + 2.0f * px(20)));
+        // Down to a hairline with nothing around it, which can still be
+        // found and dragged.
+        ctx->ItemInputValue("**/###Separator spacing", 0);
+        ctx->ItemInputValue("**/###Separator thickness", 1);
+        ctx->Yield(4);
+        IM_CHECK(close_to(gap(), px(1)));
+        char ref[64];
+        std::snprintf(ref, sizeof(ref), "//%s/separator-%d", ui::kBarWindow, s.items[2].uid);
+        IM_CHECK(ctx->ItemInfo(ref).RectFull.GetWidth() >= 8.0f);
+        ctx->ItemDragAndDrop(ref, bar_item(s.items[4]).c_str());
+        ctx->Yield(3);
+        IM_CHECK(order(s) == "FNCT|");
+        IM_CHECK(s.launched.empty());
+        app::move_item(s, 4, 2);
+
+        ctx->ItemInputValue("**/###Separator length", 40);
+        IM_CHECK_EQ(s.settings.separator_length, 40);
+        ctx->ItemInputValue("**/###Separator length", 0);
+        IM_CHECK_EQ(s.settings.separator_length, app::kMinSeparatorLength);
+        ctx->ItemInputValue("**/###Separator thickness", 99);
+        IM_CHECK_EQ(s.settings.separator_size, app::kMaxSeparatorSize);
+
+        // Color: the theme's by default, the user's when they pick one.
+        IM_CHECK_EQ(ui::separator_color(s.settings), ui::palette().textFaint);
+        s.settings.separator_color = 0x33AAFF;
+        s.settings.separator_size = 6;
+        s.settings.separator_spacing = 12;
+        s.settings.separator_length = 60;
+        ctx->Yield(4);
+        IM_CHECK_EQ(ui::separator_color(s.settings), static_cast<ImU32>(IM_COL32(0x33, 0xAA, 0xFF, 255)));
+        capture(ctx, "23-bar-separator-colored", ui::kBarWindow);
+        capture(ctx, "24-appearance-separators", ui::kSettingsWindow);
+        ctx->ItemClick("**/###separator-color-auto");
+        IM_CHECK_EQ(s.settings.separator_color, app::kLabelColorAuto);
+        ctx->ItemClick("**/###Separator color");
+        ctx->Yield(3);
+        IM_CHECK(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
+        ctx->PopupCloseAll();
+        // The two color settings are independent of each other.
+        IM_CHECK_EQ(s.settings.label_color, app::kLabelColorAuto);
+    });
+
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {
         reset(ctx);
         app::AppState& s = state(ctx);

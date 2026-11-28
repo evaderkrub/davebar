@@ -75,6 +75,10 @@ static void config_round_trip() {
     original.show_labels = true;
     original.label_size = 22;
     original.label_color = 0xFFCC00;
+    original.separator_spacing = 17;
+    original.separator_size = 5;
+    original.separator_length = 40;
+    original.separator_color = 0x3366FF;
     original.edge = Edge::Left;
     original.align = Align::End;
     original.monitor = 1;
@@ -143,6 +147,15 @@ static void config_rejects_bad_values_without_partial_apply() {
     CHECK(!parse_config("label_size=large\n", loaded, items, error));
     CHECK(Settings{}.label_color == kLabelColorAuto && Settings{}.label_size == kDefaultLabelSize);
     CHECK(serialize_config(Settings{}, {}).find("label_color=auto\n") != std::string::npos);
+    // Separator settings follow the same rules.
+    CHECK(parse_config("separator_spacing=999\nseparator_size=0\nseparator_length=5\nseparator_color=#0a0B0c\n", loaded, items, error));
+    CHECK(loaded.separator_spacing == kMaxSpacing && loaded.separator_size == kMinSeparatorSize);
+    CHECK(loaded.separator_length == kMinSeparatorLength && loaded.separator_color == 0x0A0B0C);
+    CHECK(parse_config("separator_size=99\nseparator_length=400\nseparator_color=auto\n", loaded, items, error));
+    CHECK(loaded.separator_size == kMaxSeparatorSize && loaded.separator_length == kMaxSeparatorLength && loaded.separator_color == kLabelColorAuto);
+    CHECK(!parse_config("separator_color=blue\n", loaded, items, error));
+    CHECK(!parse_config("separator_spacing=wide\n", loaded, items, error));
+    CHECK(serialize_config(Settings{}, {}).find("separator_color=auto\n") != std::string::npos);
 }
 
 static void bar_geometry() {
@@ -205,6 +218,22 @@ static void bar_geometry() {
     std::vector<BarItem> items{app_item("A", "a"), BarItem{}, app_item("B", "b")};
     items[1].kind = BarItem::Kind::Separator;
     CHECK(content_extent(m, items, {}) == 2 * m.cell_along + m.separator);
+    // A separator takes its line plus its own spacing on each side, and the
+    // spacing between icons has no say in it.
+    Settings sep;
+    sep.spacing = 0;
+    sep.separator_size = 3;
+    sep.separator_spacing = 10;
+    const BarMetrics divided = bar_metrics(sep, 1.0f, 0.0f);
+    CHECK(divided.separator_line == 3 && divided.separator == 23);
+    sep.spacing = 30;
+    CHECK(bar_metrics(sep, 1.0f, 0.0f).separator == 23);
+    sep.separator_spacing = 0;
+    sep.separator_size = 1;
+    CHECK(bar_metrics(sep, 1.0f, 0.0f).separator == 1);
+    CHECK(bar_metrics(sep, 2.0f, 0.0f).separator == 2);
+    sep.separator_size = 500;
+    CHECK(bar_metrics(sep, 1.0f, 0.0f).separator_line == kMaxSeparatorSize);
     CHECK(content_extent(m, {}, {}) == 0);
     CHECK(item_extent(side, items[1], 2) == side.separator);
 

@@ -68,6 +68,25 @@ std::string lowered(std::string_view text) {
 
 const char* flag(bool value) { return value ? "1" : "0"; }
 
+// Colors are "auto" or #RRGGBB in the file, kLabelColorAuto or 0xRRGGBB in memory.
+std::string color_text(int color) {
+    if (color == kLabelColorAuto) return "auto";
+    char hex[16];
+    std::snprintf(hex, sizeof(hex), "#%06X", static_cast<unsigned>(color) & 0xFFFFFFu);
+    return hex;
+}
+
+bool parse_color(std::string_view text, int& color) {
+    if (equals_ignore_case(text, "auto")) { color = kLabelColorAuto; return true; }
+    if (text.size() != 7 || text.front() != '#') return false;
+    unsigned rgb = 0;
+    const std::string_view digits = text.substr(1);
+    const auto hex = std::from_chars(digits.data(), digits.data() + digits.size(), rgb, 16);
+    if (hex.ec != std::errc{} || hex.ptr != digits.data() + digits.size()) return false;
+    color = static_cast<int>(rgb);
+    return true;
+}
+
 }
 
 std::string serialize_config(const Settings& s, const std::vector<BarItem>& items) {
@@ -79,13 +98,11 @@ std::string serialize_config(const Settings& s, const std::vector<BarItem>& item
     out += "spacing=" + std::to_string(s.spacing) + "\n";
     out += std::string("show_labels=") + flag(s.show_labels) + "\n";
     out += "label_size=" + std::to_string(s.label_size) + "\n";
-    if (s.label_color == kLabelColorAuto) {
-        out += "label_color=auto\n";
-    } else {
-        char hex[16];
-        std::snprintf(hex, sizeof(hex), "#%06X", static_cast<unsigned>(s.label_color) & 0xFFFFFFu);
-        out += std::string("label_color=") + hex + "\n";
-    }
+    out += "label_color=" + color_text(s.label_color) + "\n";
+    out += "separator_spacing=" + std::to_string(s.separator_spacing) + "\n";
+    out += "separator_size=" + std::to_string(s.separator_size) + "\n";
+    out += "separator_length=" + std::to_string(s.separator_length) + "\n";
+    out += "separator_color=" + color_text(s.separator_color) + "\n";
     out += "edge=" + lowered(kEdgeNames[static_cast<int>(s.edge)]) + "\n";
     out += "align=" + lowered(kAlignNames[static_cast<int>(s.align)]) + "\n";
     out += "monitor=" + std::to_string(s.monitor) + "\n";
@@ -171,12 +188,18 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
             if (!parse_int(value, number)) return fail("label_size must be a whole number of pixels.");
             parsed.label_size = std::clamp(number, kMinLabelSize, kMaxLabelSize);
         } else if (key == "label_color") {
-            unsigned rgb = 0;
-            const std::string_view digits = value.empty() ? value : value.substr(1);
-            const auto hex = std::from_chars(digits.data(), digits.data() + digits.size(), rgb, 16);
-            if (equals_ignore_case(value, "auto")) parsed.label_color = kLabelColorAuto;
-            else if (value.size() == 7 && value.front() == '#' && hex.ec == std::errc{} && hex.ptr == digits.data() + digits.size()) parsed.label_color = static_cast<int>(rgb);
-            else return fail("label_color must be auto or a color such as #FFCC00.");
+            if (!parse_color(value, parsed.label_color)) return fail("label_color must be auto or a color such as #FFCC00.");
+        } else if (key == "separator_color") {
+            if (!parse_color(value, parsed.separator_color)) return fail("separator_color must be auto or a color such as #FFCC00.");
+        } else if (key == "separator_spacing") {
+            if (!parse_int(value, number)) return fail("separator_spacing must be a whole number of pixels.");
+            parsed.separator_spacing = std::clamp(number, 0, kMaxSpacing);
+        } else if (key == "separator_size") {
+            if (!parse_int(value, number)) return fail("separator_size must be a whole number of pixels.");
+            parsed.separator_size = std::clamp(number, kMinSeparatorSize, kMaxSeparatorSize);
+        } else if (key == "separator_length") {
+            if (!parse_int(value, number)) return fail("separator_length must be a whole percentage.");
+            parsed.separator_length = std::clamp(number, kMinSeparatorLength, kMaxSeparatorLength);
         } else if (key == "always_on_top") {
             if (!parse_bool(value, parsed.always_on_top)) return fail("always_on_top must be 0 or 1.");
         } else if (key == "reserve_space") {
@@ -209,8 +232,10 @@ BarMetrics bar_metrics(const Settings& s, float dpi_scale, float label_step) {
         if (!m.vertical) m.cell_cross += kMaxLabelLines * m.label_step + m.label_tail;
     }
     m.margin = std::max(2, px(4.0f));
-    // Wide enough to grab with a mouse: it is dragged like any other item.
-    m.separator = std::max(8, px(13.0f));
+    // Exactly what the settings say, down to a hairline with no space around
+    // it. Being able to grab something that thin is the drawing code's job.
+    m.separator_line = std::max(1, px(static_cast<float>(std::clamp(s.separator_size, kMinSeparatorSize, kMaxSeparatorSize))));
+    m.separator = m.separator_line + 2 * px(static_cast<float>(std::clamp(s.separator_spacing, 0, kMaxSpacing)));
     m.thickness = m.cell_cross + 2 * m.margin;
     return m;
 }

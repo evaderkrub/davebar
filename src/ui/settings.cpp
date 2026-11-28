@@ -158,6 +158,35 @@ void theme_list(app::AppState& s) {
     }
 }
 
+// A color setting: an Automatic chip and a swatch that opens a picker.
+// `value` is app::kLabelColorAuto or 0xRRGGBB; `shown` is the color in use,
+// which is what the swatch displays even while the setting is automatic.
+// Widget ids are "<slug>-auto" and `swatch_id`.
+void color_row(const char* title, const char* description, const char* slug, const char* swatch_id, int* value, ImU32 shown) {
+    if (!begin_row(title, description, em(15.0f))) return;
+    ImGui::PushID(slug);
+    if (chip((std::string("Automatic###") + slug + "-auto").c_str(), *value == app::kLabelColorAuto)) *value = app::kLabelColorAuto;
+    ImGui::SameLine();
+    ImVec4 color = ImGui::ColorConvertU32ToFloat4(shown);
+    const float side = ImGui::GetFrameHeight();
+    // Drawn by hand rather than with ColorButton so the swatch has the same
+    // rounded shape as the chip beside it.
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton((std::string("###") + swatch_id).c_str(), ImVec2(side * 1.6f, side))) ImGui::OpenPopup("picker");
+    ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + side * 1.6f, at.y + side), shown, side * 0.5f);
+    ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + side * 1.6f, at.y + side), ImGui::IsItemHovered() ? palette().borderHovered : palette().border, side * 0.5f);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Pick a color");
+    if (ImGui::BeginPopup("picker")) {
+        if (ImGui::ColorPicker3("###picker", &color.x, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_DisplayHex)) {
+            const ImU32 packed = ImGui::ColorConvertFloat4ToU32(color);
+            *value = static_cast<int>(((packed & 0xFF) << 16) | (packed & 0xFF00) | ((packed >> 16) & 0xFF));
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    end_row();
+}
+
 void appearance_page(app::AppState& s) {
     page_header(s, "Appearance", "How the bar and this window look. Changes show on the bar as you make them.");
     section("ICONS");
@@ -175,7 +204,7 @@ void appearance_page(app::AppState& s) {
     }
     ImGui::NewLine();
     ImGui::Dummy(ImVec2(0, em(0.2f)));
-    if (begin_row("Spacing", "The distance between neighbouring icons. At zero they touch.", em(15.0f))) {
+    if (begin_row("Icon spacing", "The distance between neighbouring icons. At zero they touch.", em(15.0f))) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::SliderInt("###Spacing", &s.settings.spacing, 0, app::kMaxSpacing, "%d px", ImGuiSliderFlags_AlwaysClamp);
         end_row();
@@ -186,28 +215,28 @@ void appearance_page(app::AppState& s) {
         ImGui::SliderInt("###Name size", &s.settings.label_size, app::kMinLabelSize, app::kMaxLabelSize, "%d px", ImGuiSliderFlags_AlwaysClamp);
         end_row();
     }
-    if (begin_row("Name color", "Automatic uses the theme's text color, which always stands out against the bar.", em(15.0f))) {
-        const bool automatic = s.settings.label_color == app::kLabelColorAuto;
-        if (chip("Automatic###name-color-auto", automatic)) s.settings.label_color = app::kLabelColorAuto;
-        ImGui::SameLine();
-        ImVec4 color = ImGui::ColorConvertU32ToFloat4(label_color(s.settings));
-        const float side = ImGui::GetFrameHeight();
-        // Drawn by hand rather than with ColorButton so the swatch has the
-        // same rounded shape as the chip beside it.
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        if (ImGui::InvisibleButton("###Name color", ImVec2(side * 1.6f, side))) ImGui::OpenPopup("name-color-picker");
-        ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + side * 1.6f, at.y + side), label_color(s.settings), side * 0.5f);
-        ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + side * 1.6f, at.y + side), ImGui::IsItemHovered() ? palette().borderHovered : palette().border, side * 0.5f);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Pick a color");
-        if (ImGui::BeginPopup("name-color-picker")) {
-            if (ImGui::ColorPicker3("###picker", &color.x, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_DisplayHex)) {
-                const ImU32 packed = ImGui::ColorConvertFloat4ToU32(color);
-                s.settings.label_color = static_cast<int>(((packed & 0xFF) << 16) | (packed & 0xFF00) | ((packed >> 16) & 0xFF));
-            }
-            ImGui::EndPopup();
-        }
+    color_row("Name color", "Automatic uses the theme's text color, which always stands out against the bar.", "name-color", "Name color",
+              &s.settings.label_color, label_color(s.settings));
+    end_card();
+
+    section("SEPARATORS");
+    begin_card("separators");
+    if (begin_row("Spacing", "The space on each side of a separator, apart from the spacing between icons.", em(15.0f))) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderInt("###Separator spacing", &s.settings.separator_spacing, 0, app::kMaxSpacing, "%d px", ImGuiSliderFlags_AlwaysClamp);
         end_row();
     }
+    if (begin_row("Thickness", "How heavy the line is.", em(15.0f))) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderInt("###Separator thickness", &s.settings.separator_size, app::kMinSeparatorSize, app::kMaxSeparatorSize, "%d px", ImGuiSliderFlags_AlwaysClamp);
+        end_row();
+    }
+    if (begin_row("Length", "How much of the bar's thickness the line spans.", em(15.0f))) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderInt("###Separator length", &s.settings.separator_length, app::kMinSeparatorLength, app::kMaxSeparatorLength, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        end_row();
+    }
+    color_row("Color", "Automatic uses a quiet color from the theme.", "separator-color", "Separator color", &s.settings.separator_color, separator_color(s.settings));
     end_card();
 
     section("THEME");
