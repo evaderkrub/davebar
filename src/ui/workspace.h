@@ -25,6 +25,10 @@ inline constexpr const char* kEditorPopup = "Edit item";
 // nothing; everything persistent lives in app::AppState.
 void draw_workspace(app::AppState& state);
 
+// The color app names are drawn in on the bar: the user's choice, or the
+// theme's text color when they have not made one.
+ImU32 label_color(const app::Settings& settings);
+
 // The pieces, one per file.
 void draw_bar(app::AppState& state);
 void draw_settings(app::AppState& state);

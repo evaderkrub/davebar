@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 
 namespace dbar::app {
 
@@ -77,6 +78,14 @@ std::string serialize_config(const Settings& s, const std::vector<BarItem>& item
     out += "icon_size=" + std::to_string(s.icon_size) + "\n";
     out += "spacing=" + std::to_string(s.spacing) + "\n";
     out += std::string("show_labels=") + flag(s.show_labels) + "\n";
+    out += "label_size=" + std::to_string(s.label_size) + "\n";
+    if (s.label_color == kLabelColorAuto) {
+        out += "label_color=auto\n";
+    } else {
+        char hex[16];
+        std::snprintf(hex, sizeof(hex), "#%06X", static_cast<unsigned>(s.label_color) & 0xFFFFFFu);
+        out += std::string("label_color=") + hex + "\n";
+    }
     out += "edge=" + lowered(kEdgeNames[static_cast<int>(s.edge)]) + "\n";
     out += "align=" + lowered(kAlignNames[static_cast<int>(s.align)]) + "\n";
     out += "monitor=" + std::to_string(s.monitor) + "\n";
@@ -158,6 +167,16 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
             parsed.align = static_cast<Align>(number);
         } else if (key == "show_labels") {
             if (!parse_bool(value, parsed.show_labels)) return fail("show_labels must be 0 or 1.");
+        } else if (key == "label_size") {
+            if (!parse_int(value, number)) return fail("label_size must be a whole number of pixels.");
+            parsed.label_size = std::clamp(number, kMinLabelSize, kMaxLabelSize);
+        } else if (key == "label_color") {
+            unsigned rgb = 0;
+            const std::string_view digits = value.empty() ? value : value.substr(1);
+            const auto hex = std::from_chars(digits.data(), digits.data() + digits.size(), rgb, 16);
+            if (equals_ignore_case(value, "auto")) parsed.label_color = kLabelColorAuto;
+            else if (value.size() == 7 && value.front() == '#' && hex.ec == std::errc{} && hex.ptr == digits.data() + digits.size()) parsed.label_color = static_cast<int>(rgb);
+            else return fail("label_color must be auto or a color such as #FFCC00.");
         } else if (key == "always_on_top") {
             if (!parse_bool(value, parsed.always_on_top)) return fail("always_on_top must be 0 or 1.");
         } else if (key == "reserve_space") {

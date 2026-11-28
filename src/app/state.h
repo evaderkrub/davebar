@@ -28,6 +28,16 @@ constexpr int kIconSizeStep = 4;
 constexpr int kDefaultIconSize = 40;
 constexpr int kMaxSpacing = 32;
 
+// Height of the app names under the icons, in pixels at 100% display scaling.
+// Its own setting rather than a share of the interface scale: someone with
+// small icons on a large monitor needs big names, and the reverse.
+constexpr int kMinLabelSize = 8;
+constexpr int kMaxLabelSize = 32;
+constexpr int kDefaultLabelSize = 13;
+// "Use the theme's text color": always the most readable choice against the
+// bar, and it follows a switch between dark and light themes.
+constexpr int kLabelColorAuto = -1;
+
 int clamp_icon_size(int size);
 int step_icon_size(int size, int direction);
 
@@ -51,6 +61,8 @@ struct Settings {
     int icon_size = kDefaultIconSize;
     int spacing = 6;               // gap between neighbouring icons, same units as icon_size
     bool show_labels = false;
+    int label_size = kDefaultLabelSize;
+    int label_color = kLabelColorAuto; // kLabelColorAuto or 0xRRGGBB
     Edge edge = Edge::Bottom;
     Align align = Align::Center;
     int monitor = 0;               // index into the displays, clamped when one is unplugged

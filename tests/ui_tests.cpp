@@ -523,7 +523,7 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(s.settings.always_on_top);
     });
 
-    add("names_can_be_shown_under_icons", [](ImGuiTestContext* ctx) {
+    add("names_under_icons_are_readable_and_sizable", [](ImGuiTestContext* ctx) {
         reset(ctx);
         app::AppState& s = state(ctx);
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -534,7 +534,56 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(s.settings.show_labels);
         IM_CHECK(viewport->Size.y > plain + 8.0f);
         IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        const float small = viewport->Size.y;
         capture(ctx, "15-bar-names", ui::kBarWindow);
+
+        // Left alone, names are drawn in the theme's full text color, which
+        // has to stand out against the bar in every theme, dark or light.
+        IM_CHECK_EQ(s.settings.label_color, app::kLabelColorAuto);
+        for (int theme = 0; theme < ui::theme_count(); ++theme) {
+            app::set_theme(s, theme, ui::theme_count());
+            ctx->Yield(3);
+            IM_CHECK_EQ(ui::label_color(s.settings), ui::palette().text);
+            IM_CHECK(ui::contrast_ratio(ui::label_color(s.settings), ui::palette().surface) >= 7.0f);
+        }
+        app::set_theme(s, 0, ui::theme_count());
+        ctx->Yield(3);
+
+        // Size is its own setting: the names grow, the bar makes room for
+        // them, and the icons stay the size they were.
+        ctx->ItemInputValue("**/###Name size", 26);
+        ctx->Yield(8);
+        IM_CHECK_EQ(s.settings.label_size, 26);
+        IM_CHECK(viewport->Size.y > small + 12.0f);
+        IM_CHECK_EQ(static_cast<int>(viewport->Size.y), s.bar_thickness);
+        capture(ctx, "17-bar-names-large", ui::kBarWindow);
+        const float large = viewport->Size.y;
+        // Scaling the interface does not change the names: they have a size.
+        app::apply(s, app::Command::ZoomIn);
+        app::apply(s, app::Command::ZoomIn);
+        ctx->Yield(8);
+        IM_CHECK(close_to(viewport->Size.y, large));
+        app::apply(s, app::Command::ZoomReset);
+        ctx->Yield(4);
+        ctx->ItemInputValue("**/###Name size", 2);
+        IM_CHECK_EQ(s.settings.label_size, app::kMinLabelSize);
+        ctx->ItemInputValue("**/###Name size", 16);
+        ctx->Yield(4);
+
+        // A color of the user's own is used as given until they go back to
+        // automatic.
+        s.settings.label_color = 0xFFCC00;
+        ctx->Yield(3);
+        IM_CHECK_EQ(ui::label_color(s.settings), static_cast<ImU32>(IM_COL32(0xFF, 0xCC, 0x00, 255)));
+        capture(ctx, "18-bar-names-colored", ui::kBarWindow);
+        capture(ctx, "19-appearance-names", ui::kSettingsWindow);
+        ctx->ItemClick("**/###name-color-auto");
+        IM_CHECK_EQ(s.settings.label_color, app::kLabelColorAuto);
+        // The swatch opens the color picker.
+        ctx->ItemClick("**/###Name color");
+        ctx->Yield(3);
+        IM_CHECK(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
+        ctx->PopupCloseAll();
     });
 
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {

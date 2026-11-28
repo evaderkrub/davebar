@@ -47,8 +47,10 @@ the large artwork rather than a stretched small one. Sizes are in pixels at
 | --- | --- | --- |
 | Appearance | Spacing | Gap between neighbouring icons, 0 to 32 px. |
 | Appearance | Show names | Prints each app's name under its icon. |
+| Appearance | Name size | Height of the names, 8 to 32 px. Independent of icon size and interface scale. |
+| Appearance | Name color | Automatic (the theme's text color, readable on every theme) or any color you pick. |
 | Appearance | Theme | Ember Dark, Slate Dark, Light, Midnight, Nord. |
-| Appearance | Interface scale | 70% to 200% for the settings window, menus and names (also Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel off the bar). Icons keep their own size. |
+| Appearance | Interface scale | 70% to 200% for the settings window and menus (also Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel off the bar). Icons and names keep their own sizes. |
 | Behavior | Screen edge | Bottom, Top, Left or Right. Left and Right stack the icons vertically. |
 | Behavior | Alignment | Start, Center or End of the bar. |
 | Behavior | Display | Which monitor, when there is more than one. |

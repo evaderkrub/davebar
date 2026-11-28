@@ -73,6 +73,8 @@ static void config_round_trip() {
     original.icon_size = 72;
     original.spacing = 11;
     original.show_labels = true;
+    original.label_size = 22;
+    original.label_color = 0xFFCC00;
     original.edge = Edge::Left;
     original.align = Align::End;
     original.monitor = 1;
@@ -130,6 +132,17 @@ static void config_rejects_bad_values_without_partial_apply() {
     CHECK(parse_config("icon_size=900\nspacing=-5\nui_scale_percent=900\n", loaded, items, error));
     CHECK(loaded.icon_size == kMaxIconSize && loaded.spacing == 0 && close_to(loaded.ui_scale, kMaxScale));
     CHECK(items.empty()); // a file without items means an empty bar
+    // Name size clamps like the others; name color is "auto" or #RRGGBB.
+    CHECK(parse_config("label_size=500\nlabel_color=#12ab9F\n", loaded, items, error));
+    CHECK(loaded.label_size == kMaxLabelSize && loaded.label_color == 0x12AB9F);
+    CHECK(parse_config("label_size=1\nlabel_color=AUTO\n", loaded, items, error));
+    CHECK(loaded.label_size == kMinLabelSize && loaded.label_color == kLabelColorAuto);
+    CHECK(!parse_config("label_color=red\n", loaded, items, error));
+    CHECK(!parse_config("label_color=#12345\n", loaded, items, error));
+    CHECK(!parse_config("label_color=#12345G\n", loaded, items, error));
+    CHECK(!parse_config("label_size=large\n", loaded, items, error));
+    CHECK(Settings{}.label_color == kLabelColorAuto && Settings{}.label_size == kDefaultLabelSize);
+    CHECK(serialize_config(Settings{}, {}).find("label_color=auto\n") != std::string::npos);
 }
 
 static void bar_geometry() {

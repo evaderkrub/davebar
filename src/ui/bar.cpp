@@ -60,18 +60,28 @@ void bar_menu(app::AppState& s) {
 
 }
 
+ImU32 label_color(const app::Settings& settings) {
+    // Automatic is the theme's full-strength text color, not the muted one:
+    // these are small words on a strip at the edge of the screen.
+    if (settings.label_color == app::kLabelColorAuto) return palette().text;
+    const unsigned rgb = static_cast<unsigned>(settings.label_color);
+    return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
+}
+
 void draw_bar(app::AppState& s) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const Palette& p = palette();
     const ImGuiIO& io = ImGui::GetIO();
 
-    // Labels use a smaller face; its size is measured here because the bar's
-    // thickness depends on it.
-    const float label_base = ImGui::GetStyle().FontSizeBase * 0.8f;
+    // Names have a size of their own, in pixels like the icons. PushFont
+    // multiplies by the interface scale, so that is divided out here; display
+    // scaling still applies. Measured now because the bar's thickness depends
+    // on it.
+    const float label_base = static_cast<float>(std::clamp(s.settings.label_size, app::kMinLabelSize, app::kMaxLabelSize)) / ImGui::GetStyle().FontScaleMain;
     ImGui::PushFont(fonts().regular, label_base);
     const float label_line = ImGui::GetFontSize();
     ImGui::PopFont();
-    const app::BarMetrics m = app::bar_metrics(s.settings, s.dpi_scale, label_line * 1.25f, label_line * 5.4f);
+    const app::BarMetrics m = app::bar_metrics(s.settings, s.dpi_scale, label_line * 1.3f, label_line * 7.2f);
     s.bar_thickness = m.thickness;
 
     ImGui::SetNextWindowPos(viewport->Pos);
@@ -186,7 +196,7 @@ void draw_bar(app::AppState& s) {
             const std::string label = ellipsized(item.name, size.x - 4.0f);
             const ImVec2 extent_px = ImGui::CalcTextSize(label.c_str());
             draw->AddText(ImVec2(std::round(min.x + (size.x - extent_px.x) * 0.5f), icon_at.y + static_cast<float>(m.icon) + label_line * 0.1f),
-                          hovered ? p.text : p.textMuted, label.c_str());
+                          label_color(s.settings), label.c_str());
             ImGui::PopFont();
         }
 

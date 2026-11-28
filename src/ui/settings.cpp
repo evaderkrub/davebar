@@ -39,7 +39,7 @@ void page_header(const app::AppState& s, const char* title, const char* subtitle
     // taken on the bar is confirmed here without a dialog.
     if (!s.status.empty()) {
         const float width = ImGui::CalcTextSize(s.status.c_str()).x;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - width - ImGui::GetStyle().WindowPadding.x));
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - width));
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + em(0.7f));
         ImGui::PushStyleColor(ImGuiCol_Text, col(palette().textFaint));
         ImGui::TextUnformatted(s.status.c_str());
@@ -181,6 +181,33 @@ void appearance_page(app::AppState& s) {
         end_row();
     }
     toggle_row("Show names", "Print each app's name under its icon.", &s.settings.show_labels);
+    if (begin_row("Name size", "How tall the names are. Long names are shortened to fit under the icon.", em(15.0f))) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderInt("###Name size", &s.settings.label_size, app::kMinLabelSize, app::kMaxLabelSize, "%d px", ImGuiSliderFlags_AlwaysClamp);
+        end_row();
+    }
+    if (begin_row("Name color", "Automatic uses the theme's text color, which always stands out against the bar.", em(15.0f))) {
+        const bool automatic = s.settings.label_color == app::kLabelColorAuto;
+        if (chip("Automatic###name-color-auto", automatic)) s.settings.label_color = app::kLabelColorAuto;
+        ImGui::SameLine();
+        ImVec4 color = ImGui::ColorConvertU32ToFloat4(label_color(s.settings));
+        const float side = ImGui::GetFrameHeight();
+        // Drawn by hand rather than with ColorButton so the swatch has the
+        // same rounded shape as the chip beside it.
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("###Name color", ImVec2(side * 1.6f, side))) ImGui::OpenPopup("name-color-picker");
+        ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + side * 1.6f, at.y + side), label_color(s.settings), side * 0.5f);
+        ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + side * 1.6f, at.y + side), ImGui::IsItemHovered() ? palette().borderHovered : palette().border, side * 0.5f);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Pick a color");
+        if (ImGui::BeginPopup("name-color-picker")) {
+            if (ImGui::ColorPicker3("###picker", &color.x, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_DisplayHex)) {
+                const ImU32 packed = ImGui::ColorConvertFloat4ToU32(color);
+                s.settings.label_color = static_cast<int>(((packed & 0xFF) << 16) | (packed & 0xFF00) | ((packed >> 16) & 0xFF));
+            }
+            ImGui::EndPopup();
+        }
+        end_row();
+    }
     end_card();
 
     section("THEME");
@@ -190,7 +217,7 @@ void appearance_page(app::AppState& s) {
 
     section("INTERFACE SCALE");
     begin_card("scale");
-    if (begin_row("Text and controls", "The size of this window, the menus and the names on the bar. Icons keep their own size.", em(15.0f))) {
+    if (begin_row("Text and controls", "The size of this window and the menus. Icons and names keep their own sizes.", em(15.0f))) {
         int percent = app::scale_percent(s.settings.ui_scale);
         const float side = ImGui::GetFrameHeight();
         if (ImGui::Button(ICON_MD_REMOVE "###Scale down", ImVec2(side, 0))) app::apply(s, app::Command::ZoomOut);
