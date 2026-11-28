@@ -176,6 +176,9 @@ struct LaunchRequest {
     std::string arguments;
     std::string start_in;
     bool elevated = false;
+    // Bring the app's open window forward instead of starting it again. If
+    // the window has gone by the time this is served, the app is started.
+    bool switch_to = false;
 };
 
 // What a native file dialog was opened for, so its answer lands in the right place.
@@ -231,6 +234,8 @@ struct AppState {
     // What was actually started, newest last. Lets the interface and the
     // tests see a launch without asking the operating system.
     std::vector<LaunchRequest> launched;
+    // And which apps were brought forward rather than started.
+    std::vector<LaunchRequest> switched;
 
     // Uids of the items whose app has a window open right now. Kept beside
     // the items rather than in them: it changes by itself all day and must
@@ -261,7 +266,12 @@ int find_item(const AppState& state, int uid);                // -1 if gone
 bool has_target(const AppState& state, std::string_view target);
 int app_count(const AppState& state);
 
+// Starts the item, always: a second window if it is already open.
 void request_launch(AppState& state, int index, bool elevated);
+// What a plain click means: switch to the app if it has a window open,
+// start it if not.
+void open_item(AppState& state, int index);
+void record_switch(AppState& state, const LaunchRequest& request);
 void record_launch(AppState& state, const LaunchRequest& request);
 
 void begin_edit(AppState& state, int index);

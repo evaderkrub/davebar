@@ -353,7 +353,21 @@ void request_launch(AppState& state, int index, bool elevated) {
     if (index < 0 || index >= static_cast<int>(state.items.size())) return;
     const BarItem& item = state.items[static_cast<size_t>(index)];
     if (item.kind != BarItem::Kind::App) return;
-    state.launches.push_back({item.name, item.target, item.arguments, item.start_in, elevated});
+    state.launches.push_back({item.name, item.target, item.arguments, item.start_in, elevated, false});
+}
+
+void open_item(AppState& state, int index) {
+    if (index < 0 || index >= static_cast<int>(state.items.size())) return;
+    const BarItem& item = state.items[static_cast<size_t>(index)];
+    if (item.kind != BarItem::Kind::App) return;
+    state.launches.push_back({item.name, item.target, item.arguments, item.start_in, false, item_running(state, item.uid)});
+}
+
+void record_switch(AppState& state, const LaunchRequest& request) {
+    state.switched.push_back(request);
+    if (state.switched.size() > kLaunchHistoryLimit)
+        state.switched.erase(state.switched.begin(), state.switched.begin() + static_cast<std::ptrdiff_t>(state.switched.size() - kLaunchHistoryLimit));
+    state.status = "Switched to " + request.name;
 }
 
 void record_launch(AppState& state, const LaunchRequest& request) {

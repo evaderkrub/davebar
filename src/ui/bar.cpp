@@ -286,12 +286,20 @@ void draw_bar(app::AppState& s) {
             ImGui::PopFont();
         }
 
-        if (pressed && dragged_uid != item.uid) app::request_launch(s, i, io.KeyCtrl && io.KeyShift);
+        if (pressed && dragged_uid != item.uid) {
+            // The taskbar's own conventions: a plain click goes to the app's
+            // open window or starts it, Shift asks for another window, and
+            // Ctrl+Shift for one run as administrator.
+            if (io.KeyCtrl && io.KeyShift) app::request_launch(s, i, true);
+            else if (io.KeyShift) app::request_launch(s, i, false);
+            else app::open_item(s, i);
+        }
         if (hovered && !active && dragged_uid == 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) tooltip = &item;
 
         std::snprintf(id, sizeof(id), "app-menu-%d", item.uid);
         if (ImGui::BeginPopupContextItem(id)) {
-            if (menu_item(ICON_MD_OPEN_IN_NEW, "Open")) app::request_launch(s, i, false);
+            if (menu_item(ICON_MD_OPEN_IN_NEW, app::item_running(s, item.uid) ? "Switch to" : "Open")) app::open_item(s, i);
+            if (menu_item(ICON_MD_ADD_TO_PHOTOS, "New window", "Shift+click")) app::request_launch(s, i, false);
             if (menu_item(ICON_MD_ADMIN_PANEL_SETTINGS, "Run as administrator", "Ctrl+Shift+click")) app::request_launch(s, i, true);
             if (menu_item(ICON_MD_FOLDER_OPEN, "Open file location")) s.reveals.push_back(item.target);
             ImGui::Separator();

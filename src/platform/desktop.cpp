@@ -190,6 +190,7 @@ struct Desktop {
     app::RunningSnapshot open_apps;
     std::unordered_map<std::string, std::string> programs; // target -> its program file
     void mark_running();
+    const std::string& program_for(const std::string& target);
 #ifdef APP_TESTING
     ImGuiTestEngine* engine = nullptr;
 #endif
@@ -437,6 +438,14 @@ void Desktop::collect() {
     app::accept_files(state, purpose, described);
 }
 
+const std::string& Desktop::program_for(const std::string& target) {
+    // Asking the shell what a target stands for costs a few milliseconds,
+    // so each distinct target is asked about once.
+    auto found = programs.find(target);
+    if (found == programs.end()) found = programs.emplace(target, shell::executable_for(target)).first;
+    return found->second;
+}
+
 void Desktop::mark_running() {
     // Under test the list is whatever the test put there.
     if (sandbox) return;
@@ -444,17 +453,32 @@ void Desktop::mark_running() {
     if (!state.settings.show_running) return;
     for (const app::BarItem& item : state.items) {
         if (item.kind != app::BarItem::Kind::App) continue;
-        // Asking the shell what a target stands for costs a few
-        // milliseconds, so each distinct target is asked about once.
-        auto found = programs.find(item.target);
-        if (found == programs.end()) found = programs.emplace(item.target, shell::executable_for(item.target)).first;
-        if (app::is_running(item.target, found->second, open_apps)) state.running.push_back(item.uid);
+        if (app::is_running(item.target, program_for(item.target), open_apps)) state.running.push_back(item.uid);
     }
 }
 
 void Desktop::serve() {
     for (const app::LaunchRequest& request : state.launches) {
         std::string error;
+        if (request.switch_to) {
+            // Under test the request is the result: no window is touched.
+            bool switched = sandbox;
+            if (!sandbox) {
+                const std::string program = program_for(request.target);
+                // Front to back, so with several windows open the one used
+                // most recently is the one that comes forward.
+                for (const shell::OpenWindow& open : shell::open_windows()) {
+                    app::RunningSnapshot one;
+                    one.executables = {open.executable};
+                    one.app_ids = open.app_ids;
+                    if (!app::is_running(request.target, program, one)) continue;
+                    switched = shell::activate_window(open.handle);
+                    if (switched) break;
+                }
+            }
+            if (switched) { app::record_switch(state, request); continue; }
+            // It closed between the last look and the click: start it.
+        }
         // Under test the request is the result: nothing is actually started.
         if (sandbox || shell::launch({request.target, request.arguments, request.start_in, request.elevated}, error)) app::record_launch(state, request);
         else if (!error.empty()) state.error = error;

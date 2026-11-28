@@ -352,7 +352,7 @@ void add_unique(std::vector<std::string>& list, std::string value) {
 }
 
 BOOL CALLBACK collect_window(HWND hwnd, LPARAM parameter) {
-    Running& running = *reinterpret_cast<Running*>(parameter);
+    std::vector<OpenWindow>& windows = *reinterpret_cast<std::vector<OpenWindow>*>(parameter);
     // The windows a person would call "open": visible, not owned by another
     // window, not a tool palette, with a title. The taskbar uses much the
     // same test.
@@ -368,11 +368,13 @@ BOOL CALLBACK collect_window(HWND hwnd, LPARAM parameter) {
     GetClassNameW(hwnd, window_class, 64);
     if (wcscmp(window_class, L"Progman") == 0 || wcscmp(window_class, L"WorkerW") == 0) return TRUE;
 
+    OpenWindow window;
+    window.handle = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hwnd));
     ComPtr<IPropertyStore> store;
     if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store)))) {
         PROPVARIANT value;
         PropVariantInit(&value);
-        if (SUCCEEDED(store->GetValue(kAppUserModelId, &value)) && value.vt == VT_LPWSTR && value.pwszVal) add_unique(running.app_ids, narrow(value.pwszVal));
+        if (SUCCEEDED(store->GetValue(kAppUserModelId, &value)) && value.vt == VT_LPWSTR && value.pwszVal) add_unique(window.app_ids, narrow(value.pwszVal));
         PropVariantClear(&value);
     }
     DWORD process_id = 0;
@@ -382,13 +384,14 @@ BOOL CALLBACK collect_window(HWND hwnd, LPARAM parameter) {
         DWORD length = static_cast<DWORD>(path.size());
         if (QueryFullProcessImageNameW(process, 0, path.data(), &length)) {
             path.resize(length);
-            add_unique(running.executables, narrow(path));
+            window.executable = narrow(path);
         }
         wchar_t id[512];
         UINT32 id_length = 512;
-        if (GetApplicationUserModelId(process, &id_length, id) == ERROR_SUCCESS) add_unique(running.app_ids, narrow(id));
+        if (GetApplicationUserModelId(process, &id_length, id) == ERROR_SUCCESS) add_unique(window.app_ids, narrow(id));
         CloseHandle(process);
     }
+    windows.push_back(std::move(window));
     return TRUE;
 }
 
@@ -413,10 +416,31 @@ std::string executable_for(const std::string& target) {
     return result;
 }
 
+std::vector<OpenWindow> open_windows() {
+    std::vector<OpenWindow> windows;
+    ComScope com;
+    // EnumWindows walks from the front of the desktop to the back, which is
+    // the order "the window the user last used" wants.
+    EnumWindows(collect_window, reinterpret_cast<LPARAM>(&windows));
+    return windows;
+}
+
+bool activate_window(std::uint64_t handle) {
+    const HWND hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(handle));
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    // Allowed because this is called straight from the user's own click on
+    // the bar; Windows refuses the same call from a program acting alone.
+    SetForegroundWindow(hwnd);
+    return true;
+}
+
 Running running_apps() {
     Running running;
-    ComScope com;
-    EnumWindows(collect_window, reinterpret_cast<LPARAM>(&running));
+    for (OpenWindow& window : open_windows()) {
+        add_unique(running.executables, std::move(window.executable));
+        for (std::string& id : window.app_ids) add_unique(running.app_ids, std::move(id));
+    }
     std::sort(running.executables.begin(), running.executables.end());
     std::sort(running.app_ids.begin(), running.app_ids.end());
     return running;

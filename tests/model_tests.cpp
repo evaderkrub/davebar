@@ -300,6 +300,26 @@ static void launching() {
     for (size_t i = 0; i < kLaunchHistoryLimit + 5; ++i) record_launch(state, state.launches[0]);
     CHECK(state.launched.size() == kLaunchHistoryLimit);
     CHECK(state.status == "Opened Editor");
+
+    // A plain click: start the app if it has no window, switch to it if it
+    // has one. Asking for a launch outright always starts another.
+    state.launches.clear();
+    open_item(state, 0);
+    CHECK(state.launches.size() == 1 && !state.launches[0].switch_to && state.launches[0].arguments == "--fast");
+    state.running = {state.items[0].uid};
+    open_item(state, 0);
+    CHECK(state.launches.size() == 2 && state.launches[1].switch_to && !state.launches[1].elevated);
+    CHECK(state.launches[1].target == "editor.exe");
+    request_launch(state, 0, false);
+    CHECK(state.launches.size() == 3 && !state.launches[2].switch_to);
+    open_item(state, 1); // a separator
+    open_item(state, 9);
+    CHECK(state.launches.size() == 3);
+    record_switch(state, state.launches[1]);
+    CHECK(state.switched.size() == 1 && state.status == "Switched to Editor");
+    CHECK(state.launched.size() == kLaunchHistoryLimit); // a switch is not a launch
+    for (size_t i = 0; i < kLaunchHistoryLimit + 5; ++i) record_switch(state, state.launches[1]);
+    CHECK(state.switched.size() == kLaunchHistoryLimit);
 }
 
 static void edit_dialog() {

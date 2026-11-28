@@ -62,9 +62,21 @@ std::string windows_directory();
 // .exe behind it. Empty for Store apps and anything else with no file.
 std::string executable_for(const std::string& target);
 
-// What is open right now: for every ordinary top-level window (the ones
-// Alt+Tab would show), the program that owns it and its application id if it
-// has one. Safe to call from any thread.
+// The ordinary top-level windows open right now (the ones Alt+Tab would
+// show), front to back, each with the program that owns it and whatever
+// application ids it goes by. Safe to call from any thread.
+struct OpenWindow {
+    std::uint64_t handle = 0;
+    std::string executable;
+    std::vector<std::string> app_ids;
+};
+std::vector<OpenWindow> open_windows();
+// Brings a window from that list to the front, restoring it if minimized.
+// False if it no longer exists.
+bool activate_window(std::uint64_t handle);
+
+// The same information flattened: which programs and application ids have
+// a window open at all.
 struct Running {
     std::vector<std::string> executables;
     std::vector<std::string> app_ids;

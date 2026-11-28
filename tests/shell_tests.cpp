@@ -144,7 +144,7 @@ static void open_windows_and_programs_are_found() {
         if (program.empty()) continue;
         ++programs;
         std::error_code ignored;
-        if (!std::filesystem::exists(std::filesystem::u8path(program), ignored))
+        if (!std::filesystem::exists(std::filesystem::path(std::u8string(program.begin(), program.end())), ignored))
             std::printf("FAIL %s resolved to missing %s\n", entry.name.c_str(), program.c_str()), ++failures;
     }
     std::printf("installed apps with a program file: %d\n", programs);
@@ -160,6 +160,13 @@ static void open_windows_and_programs_are_found() {
     }
     for (size_t i = 1; i < running.executables.size(); ++i) CHECK(running.executables[i - 1] < running.executables[i]);
     for (const std::string& id : running.app_ids) CHECK(!id.empty());
+    // Window by window, front to back; the flat list is the same set.
+    const std::vector<shell::OpenWindow> open = shell::open_windows();
+    CHECK(open.size() >= running.executables.size());
+    for (const shell::OpenWindow& window : open) CHECK(window.handle != 0);
+    // A handle that is not a window is refused rather than acted on.
+    CHECK(!shell::activate_window(0));
+    CHECK(!shell::activate_window(0xFFFFFFF0u));
 }
 
 int main() {

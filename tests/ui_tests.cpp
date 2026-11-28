@@ -82,6 +82,7 @@ static void reset(ImGuiTestContext* ctx) {
     s.page = app::Page::Apps;
     s.launches.clear();
     s.launched.clear();
+    s.switched.clear();
     s.reveals.clear();
     s.error.clear();
     s.status.clear();
@@ -769,6 +770,47 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         s.settings.edge = app::Edge::Bottom;
         ctx->Yield(10);
 
+        // Clicking a marked icon goes to its window instead of starting a
+        // second copy; an unmarked one starts as before.
+        s.running = {s.items[0].uid};
+        ctx->Yield(3);
+        ctx->ItemClick(bar_item(s.items[0]).c_str());
+        ctx->Yield(2);
+        IM_CHECK(s.launched.empty());
+        IM_CHECK(s.switched.size() == 1 && s.switched[0].name == s.items[0].name);
+        IM_CHECK(s.status == "Switched to " + s.items[0].name);
+        ctx->ItemClick(bar_item(s.items[1]).c_str());
+        ctx->Yield(2);
+        IM_CHECK(s.launched.size() == 1 && s.launched[0].name == s.items[1].name && s.switched.size() == 1);
+        // Shift+click asks for another window of a running app.
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->ItemClick(bar_item(s.items[0]).c_str());
+        ctx->KeyUp(ImGuiMod_Shift);
+        ctx->Yield(2);
+        IM_CHECK(s.launched.size() == 2 && s.launched[1].name == s.items[0].name && !s.launched[1].elevated && s.switched.size() == 1);
+        // Ctrl+Shift+click still means "as administrator", running or not.
+        ctx->KeyDown(ImGuiMod_Ctrl | ImGuiMod_Shift);
+        ctx->ItemClick(bar_item(s.items[0]).c_str());
+        ctx->KeyUp(ImGuiMod_Ctrl | ImGuiMod_Shift);
+        ctx->Yield(2);
+        IM_CHECK(s.launched.size() == 3 && s.launched[2].elevated && s.switched.size() == 1);
+        // The icon's menu says which it will do, and offers the other.
+        ctx->ItemClick(bar_item(s.items[0]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK(ctx->ItemExists("###Switch to") && !ctx->ItemExists("###Open"));
+        ctx->ItemClick("###Switch to");
+        ctx->Yield(2);
+        IM_CHECK(s.switched.size() == 2 && s.launched.size() == 3);
+        ctx->ItemClick(bar_item(s.items[0]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###New window");
+        ctx->Yield(2);
+        IM_CHECK(s.launched.size() == 4 && s.switched.size() == 2);
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK(ctx->ItemExists("###Open") && !ctx->ItemExists("###Switch to"));
+        ctx->PopupCloseAll();
+
         // It can be switched off.
         open_settings(ctx, "Appearance");
         ctx->ItemClick("**/###Show running apps");
@@ -777,7 +819,7 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK_EQ(ui::running_marks_drawn(), 0);
         ctx->ItemClick("**/###Show running apps");
         ctx->Yield(3);
-        IM_CHECK_EQ(ui::running_marks_drawn(), 3);
+        IM_CHECK_EQ(ui::running_marks_drawn(), 1);
     });
 
     add("errors_show_in_a_modal_until_dismissed", [](ImGuiTestContext* ctx) {

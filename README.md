@@ -15,13 +15,13 @@ statically, so no redistributable or installer is needed.
 
 ## Using it
 
-- **Open an app**: click its icon. Ctrl+Shift+click runs it as administrator.
+- **Open an app**: click its icon. If the app already has a window open (its icon is marked), the click switches to that window instead; Shift+click opens another. Ctrl+Shift+click runs it as administrator.
 - **Add apps**: press **+** on the bar and pick from everything installed
   (desktop and Store apps, with search), browse for any file, folder or
   shortcut, or just drop files onto the bar. A dropped shortcut is read
   through to what it points at, so its icon has no arrow overlay.
 - **Arrange**: drag an icon along the bar. Separators group icons.
-- **Right-click an icon**: Open, Run as administrator, Open file location,
+- **Right-click an icon**: Open (or Switch to), New window, Run as administrator, Open file location,
   Edit (name, target, arguments, start-in folder, custom icon), Remove.
 - **Right-click the bar**: add apps, add a separator, icon size, Settings,
   About, Exit.
