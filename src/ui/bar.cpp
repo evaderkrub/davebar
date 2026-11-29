@@ -169,6 +169,10 @@ void app_menu(app::AppState& s, const app::BarItem& item) {
     if (in_folder && s.launches.size() != asked) s.open_folder = 0;
     if (menu_item(ICON_MD_FOLDER_OPEN, "Open file location")) s.reveals.push_back(item.target);
     ImGui::Separator();
+    // The same dialog as Edit, which opens with the name ready to type over;
+    // it has its own entry because a name is the thing most often changed
+    // and "Edit" does not say that it is in there.
+    if (menu_item(ICON_MD_DRIVE_FILE_RENAME_OUTLINE, "Rename")) app::begin_edit_uid(s, item.uid);
     if (menu_item(ICON_MD_EDIT, "Edit")) app::begin_edit_uid(s, item.uid);
     if (ImGui::BeginMenu(labelled(ICON_MD_DRIVE_FILE_MOVE, "Move to").c_str())) {
         move_targets(s, item.uid);

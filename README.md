@@ -40,7 +40,8 @@ statically, so no redistributable or installer is needed.
   open the folders in instead of File Explorer (it is started with the
   folder as its argument).
 - **Right-click an icon**: Open (or Switch to), New window, Run as administrator, Open file location,
-  Edit (name, target, arguments, start-in folder, custom icon), Remove.
+  Rename (give the app any name you like; it shows under the icon and in the
+  tooltip), Edit (name, target, arguments, start-in folder, custom icon), Remove.
 - **Right-click the bar**: add apps, add a separator, icon size, Settings,
   About, Exit.
 - **Settings**: the gear at the end of the bar, or Ctrl+, while the bar has

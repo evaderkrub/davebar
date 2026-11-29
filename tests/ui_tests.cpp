@@ -278,12 +278,27 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(editor != nullptr && (editor->Flags & ImGuiWindowFlags_Modal));
         capture(ctx, "07-editor", ui::kEditorPopup);
         ctx->SetRef(ui::kEditorPopup);
-        ctx->ItemInputValue("###Name", "Text Editor");
+        // Enter in the name field saves, so the name goes in last.
         ctx->ItemInputValue("###Arguments", "--new");
-        ctx->ItemClick("Save");
+        ctx->ItemInputValue("###Name", "Text Editor");
         ctx->Yield(2);
         IM_CHECK(shown(ui::kEditorPopup) == nullptr);
         IM_CHECK(s.items[1].uid == notepad && s.items[1].name == "Text Editor" && s.items[1].arguments == "--new");
+
+        // Rename gives the app a name of the user's own: the dialog opens
+        // with the name selected, so typing replaces it and Enter saves.
+        ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###Rename");
+        ctx->Yield(3);
+        IM_CHECK(shown(ui::kEditorPopup) != nullptr);
+        ctx->SetRef(ui::kEditorPopup);
+        IM_CHECK_EQ(ImGui::GetActiveID(), ctx->GetID("###Name"));
+        ctx->KeyCharsReplaceEnter("Notes");
+        ctx->Yield(2);
+        IM_CHECK(shown(ui::kEditorPopup) == nullptr);
+        IM_CHECK(s.items[1].uid == notepad && s.items[1].name == "Notes" && s.items[1].arguments == "--new");
+        IM_CHECK(s.status == "Saved Notes");
 
         // Clearing the target is refused, inline, and the dialog stays open.
         ctx->ItemClick(bar_item(s.items[1]).c_str(), ImGuiMouseButton_Right);
@@ -306,7 +321,7 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         ctx->Yield(2);
         IM_CHECK_EQ(app::app_count(s), 3);
         IM_CHECK_EQ(app::find_item(s, notepad), -1);
-        IM_CHECK(s.status == "Removed Text Editor");
+        IM_CHECK(s.status == "Removed Notes");
     });
 
     add("dragging_an_icon_reorders_the_bar", [](ImGuiTestContext* ctx) {
@@ -380,7 +395,6 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(shown(ui::kEditorPopup) != nullptr);
         ctx->SetRef(ui::kEditorPopup);
         ctx->ItemInputValue("###Name", "Terminal");
-        ctx->ItemClick("Save");
         ctx->Yield(2);
         IM_CHECK(s.items[3].name == "Terminal");
 
@@ -863,7 +877,6 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(ctx->ItemExists("###Name") && ctx->ItemExists("###Icon") && !ctx->ItemExists("###Opens") && !ctx->ItemExists("###Arguments"));
         capture(ctx, "27-folder-editor", ui::kEditorPopup);
         ctx->ItemInputValue("###Name", "Tools");
-        ctx->ItemClick("Save");
         ctx->Yield(3);
         IM_CHECK(s.items[1].name == "Tools" && s.items[1].kind == app::BarItem::Kind::Folder && s.items[1].children.size() == 2);
         capture(ctx, "28-bar-with-folder", ui::kBarWindow);
@@ -1015,7 +1028,6 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(shown(ui::kEditorPopup) != nullptr);
         ctx->SetRef(ui::kEditorPopup);
         ctx->ItemInputValue("###Name", "Games");
-        ctx->ItemClick("Save");
         ctx->Yield(3);
         IM_CHECK(s.items.back().kind == app::BarItem::Kind::Folder && s.items.back().name == "Games" && s.items.back().children.empty());
         const int games = s.items.back().uid;

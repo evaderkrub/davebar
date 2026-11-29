@@ -143,7 +143,8 @@ void picker(app::AppState& s) {
 }
 
 // A captioned text field, optionally with a browse button at its end.
-bool field(const char* caption, const char* hint, std::string& value, bool browse) {
+bool field(const char* caption, const char* hint, std::string& value, bool browse, bool* entered = nullptr) {
+    const bool lead = entered != nullptr;
     ImGui::PushStyleColor(ImGuiCol_Text, col(palette().textMuted));
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.9f);
     ImGui::TextUnformatted(caption);
@@ -151,7 +152,12 @@ bool field(const char* caption, const char* hint, std::string& value, bool brows
     ImGui::PopStyleColor();
     const float side = ImGui::GetFrameHeight();
     ImGui::SetNextItemWidth(browse ? -(side + ImGui::GetStyle().ItemSpacing.x) : -FLT_MIN);
-    ImGui::InputTextWithHint((std::string("###") + caption).c_str(), hint, &value);
+    // The leading field takes the keyboard as the dialog opens, with its text
+    // selected, so renaming is: open, type, Enter.
+    if (lead && ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::InputTextWithHint((std::string("###") + caption).c_str(), hint, &value, lead ? ImGuiInputTextFlags_AutoSelectAll : 0);
+    // Enter ends the edit; read here, while the text field is still the last item.
+    if (lead) *entered = ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Enter);
     bool pressed = false;
     if (browse) {
         ImGui::SameLine();
@@ -184,7 +190,9 @@ void editor(app::AppState& s) {
     heading(folder ? "Folder" : editor.uid ? kEditorPopup : "New item", 1.4f);
     ImGui::Dummy(ImVec2(0, em(0.3f)));
 
-    field("Name", "Shown under the icon and in the tooltip", draft.name, false);
+    // Enter in the name saves, the way a rename does everywhere else.
+    bool entered = false;
+    field("Name", "Shown under the icon and in the tooltip", draft.name, false, &entered);
     if (folder) {
         // A folder opens its own bar, so it has nothing to point at; what
         // goes in it is managed from the bar and the Apps page.
@@ -206,7 +214,7 @@ void editor(app::AppState& s) {
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - width * 2.0f - ImGui::GetStyle().ItemSpacing.x - ImGui::GetStyle().WindowPadding.x);
     if (ImGui::Button("Cancel", ImVec2(width, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
     ImGui::SameLine();
-    if (accent_button("Save", ImVec2(width, 0)) && app::commit_edit(s, editor_error)) ImGui::CloseCurrentPopup();
+    if ((accent_button("Save", ImVec2(width, 0)) || entered) && app::commit_edit(s, editor_error)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
