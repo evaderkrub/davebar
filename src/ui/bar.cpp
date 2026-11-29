@@ -591,7 +591,9 @@ void draw_bar(app::AppState& s) {
     const float button = std::round(glyph * 1.5f);
     const float margin = static_cast<float>(m.margin);
     const float end_buttons = s.settings.show_favorites ? 3.0f : 2.0f;
-    const bool buttons_across = vertical && cross >= button * end_buttons + 2.0f * margin;
+    // Each button already carries a quarter of a glyph of padding on either
+    // side, so the row may run the full width of the bar.
+    const bool buttons_across = vertical && cross >= button * end_buttons;
     const float buttons_along = buttons_across ? button : button * end_buttons;
     const float trail = margin + buttons_along + margin * 2.0f;
     const float cell_extent = static_cast<float>(m.cell_along);
