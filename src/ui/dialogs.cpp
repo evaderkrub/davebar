@@ -30,6 +30,10 @@ void about(app::AppState& s) {
     ImGui::PushStyleColor(ImGuiCol_Text, col(p.textMuted));
     ImGui::TextUnformatted("Version " APP_VERSION);
     ImGui::PopStyleColor();
+    // The link goes out as a launch like any icon's, so the platform layer
+    // opens it in the browser and a test run only records it.
+    if (ImGui::TextLink(APP_HOMEPAGE "###homepage")) s.launches.push_back({APP_DISPLAY_NAME " on GitHub", APP_HOMEPAGE, {}, {}, false, false});
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open the source repository in your browser");
     ImGui::Dummy(ImVec2(0, em(0.6f)));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + em(26.0f));
     ImGui::TextWrapped("A bar for the apps you choose, docked to any edge of the screen, with icons at whatever size suits you. "

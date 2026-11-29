@@ -4,6 +4,8 @@ cmake_policy(SET CMP0091 NEW)
 # window title, log line and staged folder follows from these two values.
 project(davebar VERSION 0.1.0 LANGUAGES C CXX)
 set(APP_DISPLAY_NAME "DaveBar")
+# Where the source lives; the About box links to it.
+set(APP_HOMEPAGE "https://github.com/evaderkrub/davebar")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

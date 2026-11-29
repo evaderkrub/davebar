@@ -460,7 +460,14 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         IM_CHECK(s.launched.empty());
         IM_CHECK(ImGui::GetTopMostPopupModal() == about);
         IM_UNUSED(viewport);
+        // Its link opens the public repository, and leaves the box open.
         ctx->SetRef(ui::kAboutPopup);
+        const size_t opened = s.launched.size();
+        ctx->ItemClick("###homepage");
+        ctx->Yield(3);
+        IM_CHECK_EQ(s.launched.size(), opened + 1);
+        IM_CHECK(s.launched.back().target == "https://github.com/evaderkrub/davebar" && s.launched.back().arguments.empty() && !s.launched.back().elevated);
+        IM_CHECK(ImGui::GetTopMostPopupModal() == about);
         ctx->ItemClick("Close");
         ctx->Yield(2);
         IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
