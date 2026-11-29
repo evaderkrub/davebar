@@ -688,6 +688,31 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         s.settings.show_labels = true;
         ctx->Yield(10);
         capture(ctx, "20-bar-left-names-tight", ui::kBarWindow);
+
+        // The buttons at the end are sized to themselves, not to the icons,
+        // so large icons do not cost the bar three apps' worth of length.
+        // Stacked on a narrow vertical bar, they take less than one large
+        // icon's cell each...
+        ctx->SetRef(ui::kBarWindow);
+        ImRect star = ctx->ItemInfo("###Favorites").RectFull, plus = ctx->ItemInfo("###Add apps").RectFull, gear = ctx->ItemInfo("###Settings").RectFull;
+        IM_CHECK(close_to(plus.Min.y, star.Max.y) && close_to(gear.Min.y, plus.Max.y) && close_to(star.Min.x, gear.Min.x));
+        IM_CHECK(star.GetHeight() < icon_px);
+        // ...and on one wide enough they sit side by side in a single row,
+        // no bigger for the icons having grown.
+        const float small_button = star.GetHeight();
+        s.settings.icon_size = 96;
+        ctx->Yield(12);
+        star = ctx->ItemInfo("###Favorites").RectFull, plus = ctx->ItemInfo("###Add apps").RectFull, gear = ctx->ItemInfo("###Settings").RectFull;
+        IM_CHECK(close_to(star.Min.y, plus.Min.y) && close_to(plus.Min.y, gear.Min.y));
+        IM_CHECK(close_to(plus.Min.x, star.Max.x) && close_to(gear.Min.x, plus.Max.x));
+        IM_CHECK(star.Min.x >= viewport->Pos.x && gear.Max.x <= viewport->Pos.x + viewport->Size.x);
+        IM_CHECK(star.GetHeight() < small_button * 2.0f && star.GetHeight() < 96.0f * s.dpi_scale * 0.5f);
+        capture(ctx, "42-bar-left-end-buttons", ui::kBarWindow);
+        // Without the star the other two still share the row.
+        s.settings.show_favorites = false;
+        ctx->Yield(6);
+        IM_CHECK(!ctx->ItemExists("###Favorites"));
+        IM_CHECK(close_to(ctx->ItemInfo("###Add apps").RectFull.Min.y, ctx->ItemInfo("###Settings").RectFull.Min.y));
     });
 
     add("separators_have_their_own_spacing_size_and_color", [](ImGuiTestContext* ctx) {

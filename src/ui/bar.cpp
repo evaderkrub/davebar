@@ -582,12 +582,18 @@ void draw_bar(app::AppState& s) {
     case app::Edge::Right: draw->AddLine(origin, ImVec2(origin.x, origin.y + viewport->Size.y), p.border); break;
     }
 
-    // The buttons at the end are plain squares even when apps have labels.
-    const float button = static_cast<float>(m.icon + 2 * m.pad);
-    const float button_gap = static_cast<float>(std::max(2, m.gap / 2));
+    // The buttons at the end are sized to their own glyphs, not to the app
+    // icons: at a large icon size they would otherwise take as much of the
+    // bar as three apps. On a vertical bar wide enough for it they sit side
+    // by side, so together they cost the height of one small button; a
+    // horizontal bar has length to spare and keeps them in a row.
+    const float glyph = std::clamp(static_cast<float>(m.icon) * 0.62f, 14.0f * s.dpi_scale, 24.0f * s.dpi_scale);
+    const float button = std::round(glyph * 1.5f);
     const float margin = static_cast<float>(m.margin);
     const float end_buttons = s.settings.show_favorites ? 3.0f : 2.0f;
-    const float trail = margin + button * end_buttons + button_gap * (end_buttons - 1.0f) + margin * 2.0f;
+    const bool buttons_across = vertical && cross >= button * end_buttons + 2.0f * margin;
+    const float buttons_along = buttons_across ? button : button * end_buttons;
+    const float trail = margin + buttons_along + margin * 2.0f;
     const float cell_extent = static_cast<float>(m.cell_along);
     const float cell_cross = static_cast<float>(m.cell_cross);
     const float cross_start = std::round((cross - cell_cross) * 0.5f);
@@ -753,23 +759,26 @@ void draw_bar(app::AppState& s) {
     }
 
     // Add and Settings stay put at the far end whatever the apps do.
-    const float glyph = std::clamp(static_cast<float>(m.icon) * 0.62f, 14.0f * s.dpi_scale, 30.0f * s.dpi_scale);
-    const float button_cross = std::round((cross - button) * 0.5f);
-    const float settings_at = length - margin - button;
-    const float add_at = settings_at - button_gap - button;
-    const float favorites_at = add_at - button_gap - button;
-    const float rule = (s.settings.show_favorites ? favorites_at : add_at) - margin;
+    const float buttons_from = length - margin - buttons_along;
+    // Slot 0 is nearest the apps (or first across the bar), in reading order.
+    const float first_slot = 3.0f - end_buttons;
+    const auto slot = [&](float index) {
+        const float step = (index - first_slot) * button;
+        return buttons_across ? strip.at(buttons_from, std::round((cross - button * end_buttons) * 0.5f) + step)
+                              : strip.at(buttons_from + step, std::round((cross - button) * 0.5f));
+    };
+    const float rule = buttons_from - margin;
     draw->AddLine(strip.at(rule, cross * 0.25f), strip.at(rule, cross * 0.75f), p.border);
     if (s.settings.show_favorites) {
-        const ImVec2 corner = strip.at(favorites_at, button_cross);
+        const ImVec2 corner = slot(0.0f);
         if (s.favorites_open) draw->AddRectFilled(corner, ImVec2(corner.x + button, corner.y + button), p.surfaceActive, button * 0.22f);
         if (glyph_button("###Favorites", ICON_MD_STAR, corner, button, glyph, "Favorite folders") && !suppress_favorites) s.favorites_open = !s.favorites_open;
         favorites_anchor = ImRect(corner, ImVec2(corner.x + button, corner.y + button));
     } else {
         s.favorites_open = false;
     }
-    if (glyph_button("###Add apps", ICON_MD_ADD, strip.at(add_at, button_cross), button, glyph, "Add apps")) app::request_picker(s, 0);
-    if (glyph_button("###Settings", ICON_MD_SETTINGS, strip.at(settings_at, button_cross), button, glyph, "Settings")) app::apply(s, app::Command::ToggleSettings);
+    if (glyph_button("###Add apps", ICON_MD_ADD, slot(1.0f), button, glyph, "Add apps")) app::request_picker(s, 0);
+    if (glyph_button("###Settings", ICON_MD_SETTINGS, slot(2.0f), button, glyph, "Settings")) app::apply(s, app::Command::ToggleSettings);
 
     if (tooltip) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(0.7f), em(0.4f)));
