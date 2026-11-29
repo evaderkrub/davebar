@@ -423,7 +423,7 @@ void folder_bar(app::AppState& s, const app::BarMetrics& m, const NameFont& font
 }
 
 // The list behind the star button: favorite folders by name, each one click
-// from File Explorer. A list rather than another strip of icons, because
+// away. A list rather than another strip of icons, because
 // folders all look alike and it is the name that tells them apart.
 void favorites_list(app::AppState& s, const Strip& bar) {
     const Palette& p = palette();

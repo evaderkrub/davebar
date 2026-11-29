@@ -113,6 +113,7 @@ std::string serialize_config(const Settings& s, const std::vector<BarItem>& item
     out += std::string("run_at_startup=") + flag(s.run_at_startup) + "\n";
     out += std::string("show_running=") + flag(s.show_running) + "\n";
     out += std::string("show_favorites=") + flag(s.show_favorites) + "\n";
+    out += "folder_opener=" + s.folder_opener + "\n";
     const auto write_app = [&](const BarItem& item, const char* section) {
         out += std::string("\n") + section + "\n";
         out += "name=" + item.name + "\n";
@@ -248,6 +249,8 @@ bool parse_config(std::string_view text, Settings& settings, std::vector<BarItem
             if (!parse_bool(value, parsed.reserve_space)) return fail("reserve_space must be 0 or 1.");
         } else if (key == "run_at_startup") {
             if (!parse_bool(value, parsed.run_at_startup)) return fail("run_at_startup must be 0 or 1.");
+        } else if (key == "folder_opener") {
+            parsed.folder_opener = value;
         } else if (key == "show_favorites") {
             if (!parse_bool(value, parsed.show_favorites)) return fail("show_favorites must be 0 or 1.");
         } else if (key == "show_running") {
@@ -636,7 +639,22 @@ void move_favorite(AppState& state, int from, int to) {
 
 void open_favorite(AppState& state, int uid) {
     for (const Favorite& favorite : state.favorites)
-        if (favorite.uid == uid) state.launches.push_back({favorite.name, favorite.path, {}, {}, false, false});
+        if (favorite.uid == uid) {
+            const std::string opener(trim(state.settings.folder_opener));
+            if (opener.empty()) {
+                // Opening a folder itself is what brings up File Explorer.
+                state.launches.push_back({favorite.name, favorite.path, {}, {}, false, false});
+            } else {
+                // Quoted, because folders have spaces in their names. A path
+                // ending in a backslash needs that backslash doubled, or
+                // Windows reads it as escaping the closing quote and the
+                // program is handed a folder name with a quote stuck on it.
+                std::string argument = "\"" + favorite.path;
+                if (!favorite.path.empty() && favorite.path.back() == '\\') argument += '\\';
+                argument += '"';
+                state.launches.push_back({favorite.name, opener, argument, {}, false, false});
+            }
+        }
 }
 
 void request_picker(AppState& state, int folder_uid) {
@@ -719,6 +737,9 @@ void accept_files(AppState& state, Browse purpose, const std::vector<BarItem>& f
         break;
     case Browse::AddFavorite:
         for (const BarItem& file : files) add_favorite(state, file.target, file.name);
+        break;
+    case Browse::FolderOpener:
+        state.settings.folder_opener = files.front().target;
         break;
     }
 }

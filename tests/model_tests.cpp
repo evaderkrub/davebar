@@ -587,6 +587,34 @@ static void favorite_folders() {
     CHECK(state.launches.size() == 1 && state.launches[0].target == "D:\\Work\\Drawings\\" && state.launches[0].name == "Drawings");
     CHECK(!state.launches[0].switch_to && !state.launches[0].elevated && state.launches[0].arguments.empty());
 
+    // With a file manager chosen, that program is started instead and is
+    // handed the folder, quoted. A trailing backslash is doubled so it
+    // cannot swallow the closing quote.
+    state.settings.folder_opener = "  C:\\Apps\\My Files\\files.exe ";
+    open_favorite(state, state.favorites[0].uid);
+    CHECK(state.launches.size() == 2 && state.launches[1].target == "C:\\Apps\\My Files\\files.exe");
+    CHECK(state.launches[1].arguments == "\"C:\\Users\\dave\\Projects\"" && state.launches[1].name == "Projects");
+    open_favorite(state, state.favorites[1].uid);
+    CHECK(state.launches[2].arguments == "\"D:\\Work\\Drawings\\\\\"");
+    open_favorite(state, state.favorites[2].uid);
+    CHECK(state.launches[3].arguments == "\"E:\\\\\"" && !state.launches[3].elevated && !state.launches[3].switch_to);
+    state.settings.folder_opener = "   ";
+    open_favorite(state, state.favorites[0].uid);
+    CHECK(state.launches[4].target == "C:\\Users\\dave\\Projects" && state.launches[4].arguments.empty());
+    state.launches.resize(1);
+    // The program comes from a file dialog like any other, and is saved.
+    accept_files(state, Browse::FolderOpener, {app_item("files", "C:\\Apps\\files.exe")});
+    CHECK(state.settings.folder_opener == "C:\\Apps\\files.exe" && state.favorites.size() == 4 && state.items.empty());
+    {
+        Settings read;
+        std::vector<BarItem> none;
+        std::string problem;
+        CHECK(parse_config(serialize_config(state.settings, {}), read, none, problem) && read.folder_opener == "C:\\Apps\\files.exe");
+        CHECK(parse_config("folder_opener=\n", read, none, problem) && read.folder_opener.empty());
+        CHECK(Settings{}.folder_opener.empty());
+    }
+    state.settings.folder_opener.clear();
+
     move_favorite(state, 0, 2);
     CHECK(state.favorites[0].name == "Drawings" && state.favorites[2].name == "Projects");
     move_favorite(state, 2, 0);

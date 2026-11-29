@@ -1218,9 +1218,32 @@ void register_app_tests(ImGuiTestEngine* engine, app::AppState& shared) {
         ctx->Yield(10);
         IM_CHECK(!s.favorites_open);
 
-        // The button can be hidden, which gives its room back to the apps.
+        // A file manager of the user's choosing opens the folders instead of
+        // File Explorer: it is started with the folder as its argument.
         open_settings(ctx, "Behavior");
         scroll_page(ctx, 1.0f);
+        ctx->ItemInputValue("**/###Folder opener", "C:\\Tools\\files.exe");
+        ctx->Yield(2);
+        IM_CHECK(s.settings.folder_opener == "C:\\Tools\\files.exe");
+        capture(ctx, "41-behavior-folders", ui::kSettingsWindow);
+        ctx->ItemClick(star.c_str());
+        ctx->Yield(4);
+        ctx->SetRef(list()->ID);
+        ctx->ItemClick(("###favorite-" + std::to_string(system)).c_str());
+        ctx->Yield(4);
+        IM_CHECK_EQ(s.launched.size(), static_cast<size_t>(2));
+        IM_CHECK(s.launched[1].target == "C:\\Tools\\files.exe" && s.launched[1].arguments == "\"" + windows + "\\System32\"");
+        IM_CHECK(s.launched[1].name == "System32" && s.status == "Opened System32");
+        // Its browse button hands over to the file dialog.
+        ctx->SetRef(ui::kSettingsWindow);
+        ctx->ItemClick("**/###browse-folder-opener");
+        ctx->Yield(3);
+        IM_CHECK(s.browse == app::Browse::None);
+        // Cleared, folders go back to File Explorer.
+        ctx->ItemInputValue("**/###Folder opener", "");
+        IM_CHECK(s.settings.folder_opener.empty());
+
+        // The button can be hidden, which gives its room back to the apps.
         ctx->ItemClick("**/###Favorite folders button");
         ctx->Yield(3);
         IM_CHECK(!s.settings.show_favorites);

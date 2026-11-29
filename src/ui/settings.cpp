@@ -6,6 +6,7 @@
 #include "ui/workspace.h"
 #include "IconsMaterialDesign.h"
 #include "imgui_internal.h"
+#include "imgui_stdlib.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -318,7 +319,16 @@ void behavior_page(app::AppState& s) {
     toggle_row("Always on top", "Keep the bar above other windows.", &s.settings.always_on_top);
     toggle_row("Reserve screen space", "Maximized windows stop at the bar instead of covering it, as they do for the Windows taskbar.", &s.settings.reserve_space);
     toggle_row("Start with Windows", "Open DaveBar when you sign in.", &s.settings.run_at_startup);
-    toggle_row("Favorite folders button", "A star at the end of the bar that lists folders you choose and opens them in File Explorer.", &s.settings.show_favorites);
+    toggle_row("Favorite folders button", "A star at the end of the bar that lists folders you choose and opens them.", &s.settings.show_favorites);
+    if (begin_row("Open favorite folders with", "A file manager to use instead of File Explorer. It is started with the folder as its argument.", em(17.0f))) {
+        const float side = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(-(side + ImGui::GetStyle().ItemSpacing.x));
+        ImGui::InputTextWithHint("###Folder opener", "File Explorer", &s.settings.folder_opener);
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_FOLDER_OPEN "###browse-folder-opener", ImVec2(side, 0))) s.browse = app::Browse::FolderOpener;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Browse for a program");
+        end_row();
+    }
     end_card();
 }
 

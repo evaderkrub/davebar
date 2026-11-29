@@ -89,6 +89,9 @@ struct Settings {
     bool show_running = true;
     // The star button at the end of the bar that lists favorite folders.
     bool show_favorites = true;
+    // The program favorite folders open in, given the folder as its
+    // argument. Empty means File Explorer.
+    std::string folder_opener;
     bool operator==(const Settings&) const = default;
 };
 
@@ -204,7 +207,7 @@ struct LaunchRequest {
 // What a native file dialog was opened for, so its answer lands in the right place.
 // Drop is files dragged onto the bar: like AddApps, but always onto the bar
 // itself, whatever folder the picker last had open.
-enum class Browse { None, AddApps, Drop, EditTarget, EditIcon, AddFavorite };
+enum class Browse { None, AddApps, Drop, EditTarget, EditIcon, AddFavorite, FolderOpener };
 
 struct InstalledApp {
     std::string name;

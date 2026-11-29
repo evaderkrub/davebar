@@ -36,7 +36,9 @@ statically, so no redistributable or installer is needed.
   that you choose; click one to open it in File Explorer. *Add a folder* at
   the foot of the list picks more, and right-clicking an entry reorders or
   removes it. A new install starts with Desktop, Documents and Downloads.
-  The button can be hidden under *Settings > Behavior*.
+  *Settings > Behavior* can hide the button, and can name a file manager to
+  open the folders in instead of File Explorer (it is started with the
+  folder as its argument).
 - **Right-click an icon**: Open (or Switch to), New window, Run as administrator, Open file location,
   Edit (name, target, arguments, start-in folder, custom icon), Remove.
 - **Right-click the bar**: add apps, add a separator, icon size, Settings,
