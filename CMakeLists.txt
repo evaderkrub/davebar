@@ -29,7 +29,8 @@ set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 # Pinned to exact commits (SDL 3.2.28, Dear ImGui 1.92.x docking, matching test
 # engine) that are known to build together; a moving branch would let an
 # upstream change break a build nobody touched.
-FetchContent_Declare(SDL3 URL https://github.com/libsdl-org/SDL/archive/7f3ae3d57459e59943a4ecfefc8f6277ec6bf540.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_Declare(SDL3 URL https://github.com/libsdl-org/SDL/archive/7f3ae3d57459e59943a4ecfefc8f6277ec6bf540.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  PATCH_COMMAND "${CMAKE_COMMAND}" "-DSDL_SOURCE=<SOURCE_DIR>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_sdl_clipboard.cmake")
 FetchContent_Declare(imgui URL https://github.com/ocornut/imgui/archive/9acdfbf46810c0c74ab281ce04122c4149ae8bd1.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(SDL3 imgui)
 
